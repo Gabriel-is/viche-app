@@ -193,3 +193,53 @@ public actor TokenProvider {
         return try await task.value.accessToken
     }
 }
+
+/// This app install's own secret, made once and kept in the Keychain. It
+/// is sent with the push device registration so that knowing a device's
+/// push token alone can't move that device to another account (the server
+/// stores only its SHA-256). It belongs to the install, not the person, so
+/// sign-out keeps it: someone else signing in on this phone can take the
+/// device over, a stranger with only the token can't.
+public enum InstallIdentity {
+    static let service = "ai.my2b.viche.install"
+
+    public static func current() -> String {
+        if let v = read(), valid(v) { return v }
+        let v = make()
+        if !write(v) { UserDefaults.standard.set(v, forKey: service) } // unsigned builds without a keychain
+        return v
+    }
+
+    public static func valid(_ s: String) -> Bool {
+        s.count >= 32 && s.count <= 128 && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+
+    static func make() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    static func query() -> [String: Any] {
+        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "install"]
+        #if os(macOS)
+        q[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return q
+    }
+
+    static func read() -> String? {
+        var q = query(); q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        if SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data { return String(data: d, encoding: .utf8) }
+        return UserDefaults.standard.string(forKey: service)
+    }
+
+    static func write(_ v: String) -> Bool {
+        var q = query()
+        q[kSecValueData as String] = Data(v.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+}

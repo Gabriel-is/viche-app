@@ -60,9 +60,11 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     let pushBase: URL
     let tokens: TokenProvider
     let urlSession: URLSession
+    let installID: @Sendable () -> String
 
-    public init(base: URL = VicheConfig.apiBase, pushBase: URL = VicheConfig.pushBase, tokens: TokenProvider, urlSession: URLSession = .shared) {
-        self.base = base; self.pushBase = pushBase; self.tokens = tokens; self.urlSession = urlSession
+    public init(base: URL = VicheConfig.apiBase, pushBase: URL = VicheConfig.pushBase, tokens: TokenProvider, urlSession: URLSession = .shared,
+                installID: @escaping @Sendable () -> String = { InstallIdentity.current() }) {
+        self.base = base; self.pushBase = pushBase; self.tokens = tokens; self.urlSession = urlSession; self.installID = installID
     }
 
     struct Empty: Codable {}
@@ -107,7 +109,7 @@ public final class HTTPService: VicheService, @unchecked Sendable {
                 do { return try VicheJSON.decoder().decode(T.self, from: data) } catch { throw VicheError.decoding }
             }
             let err = VicheError.from(status: status, data: data, retryAfterHeader: http?.value(forHTTPHeaderField: "Retry-After"))
-            if err == .unauthorized && attempt == 1 { continue } // refresh the login once
+            if err == .unauthorized && attempt == 1 && !push { continue } // refresh the login once (not for the push function)
             // The push function is deployed separately: its 401 must not end the session.
             if err == .unauthorized && push { throw VicheError.server(status: 401, code: "push_unauthorized") }
             throw err
@@ -225,10 +227,10 @@ public final class HTTPService: VicheService, @unchecked Sendable {
         try await request("GET", path("rooms", "search"), query: ["q": query, "room": room], as: HitsBody.self).hits.items
     }
 
-    struct DeviceBody: Encodable { var token: String; var platform: Platform; var environment: PushEnvironment; var bundleId: String }
+    struct DeviceBody: Encodable { var token: String; var platform: Platform; var environment: PushEnvironment; var bundleId: String; var installId: String }
 
     public func registerDevice(token: String, platform: Platform, environment: PushEnvironment) async throws {
-        _ = try await request("POST", "devices", body: DeviceBody(token: token, platform: platform, environment: environment, bundleId: VicheConfig.bundleID),
+        _ = try await request("POST", "devices", body: DeviceBody(token: token, platform: platform, environment: environment, bundleId: VicheConfig.bundleID, installId: installID()),
                               push: true, as: Empty.self)
     }
 

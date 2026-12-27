@@ -79,6 +79,16 @@ final class SafeTextTests: XCTestCase {
     }
 }
 
+final class InstallIdentityTests: XCTestCase {
+    func testInstallSecretShape() {
+        let a = InstallIdentity.make(), b = InstallIdentity.make()
+        XCTAssertNotEqual(a, b)
+        XCTAssertTrue(InstallIdentity.valid(a), a)
+        XCTAssertFalse(InstallIdentity.valid("short"))
+        XCTAssertFalse(InstallIdentity.valid(String(repeating: "a", count: 40) + "/"))
+    }
+}
+
 final class CardTests: XCTestCase {
     func card(_ json: String) throws -> Card { try VicheJSON.decoder().decode(Card.self, from: Data(json.utf8)) }
 
