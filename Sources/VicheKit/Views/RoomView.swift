@@ -160,7 +160,7 @@ struct MessageRow: View {
             if message.deleted {
                 Text("This message was deleted.").font(VFont.meta.italic()).foregroundStyle(p.tertiary)
             } else if let card = message.card {
-                CardView(card: card) { action in Task { await store.cardTap(message, action: action) } }
+                CardView(card: card, canTap: canPost) { action in Task { await store.cardTap(message, action: action) } }
             } else {
                 Text(SafeText.render(message.body))
                     .font(VFont.body).foregroundStyle(p.text)
@@ -290,6 +290,7 @@ struct Composer: View {
     let room: Room
     let thread: String?
     @Binding var editing: Message?
+    var closed = false
     @State var text = ""
     @State var alsoToChannel = false
     @FocusState var focused: Bool
@@ -341,14 +342,14 @@ struct Composer: View {
                 .accessibilityIdentifier("thread.alsoToChannel")
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(room.canPost ? placeholder : "You can read but not post here", text: $text, axis: .vertical)
+                TextField(closed ? "This thread is closed" : room.canPost ? placeholder : "You can read but not post here", text: $text, axis: .vertical)
                     .lineLimit(1...6)
                     .textFieldStyle(.plain)
                     .font(VFont.body)
                     .padding(.horizontal, 12).padding(.vertical, 10)
                     .background(RoundedRectangle(cornerRadius: 6).fill(p.surface))
                     .focused($focused)
-                    .disabled(!room.canPost)
+                    .disabled(!room.canPost || closed)
                     .onSubmit(send)
                     .accessibilityIdentifier("composer.field")
                 Button(action: send) {
@@ -374,7 +375,7 @@ struct Composer: View {
     }
 
     var placeholder: String { thread == nil ? "Message \(room.title)" : "Reply in thread" }
-    var canSend: Bool { room.canPost && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSend: Bool { room.canPost && !closed && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     func send() {
         guard canSend else { return }
@@ -417,7 +418,7 @@ struct ThreadView: View {
         .defaultScrollAnchor(.bottom)
         .background(PageBackground())
         .safeAreaInset(edge: .bottom) {
-            if let room { Composer(store: store, room: room, thread: ref.root, editing: $editing) }
+            if let room { Composer(store: store, room: room, thread: ref.root, editing: $editing, closed: list.first?.threadClosed ?? false) }
         }
         .navigationTitle("Thread")
         #if os(iOS)

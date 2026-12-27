@@ -1,10 +1,14 @@
 import Foundation
 
+// The shapes of my2b doc specs/viche-api.md (the one contract the web app at
+// https://my2b.ai/go/viche/ and this app share). Decoding is lenient: a field
+// a server level doesn't send (032, 033, 034) gets a default.
+
 /// A conversation: a direct message, a group chat or a named channel.
 public enum RoomKind: String, Codable, Sendable, CaseIterable {
     case dm, group, channel
 
-    /// Older servers (migration 032 only) have no kinds: every room is a channel.
+    /// 032-only servers have no kinds: every room is a channel.
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = RoomKind(rawValue: raw) ?? .channel
@@ -29,6 +33,18 @@ public enum AuthorKind: String, Codable, Sendable {
     }
 }
 
+/// Which of this person's notifications a room sends (my2b.ai /api/rooms/push).
+public enum NotifyLevel: String, Codable, Sendable, CaseIterable {
+    case all, mentions, off
+    public init(from decoder: Decoder) throws {
+        self = NotifyLevel(rawValue: (try? decoder.singleValueContainer().decode(String.self)) ?? "") ?? .all
+    }
+    public var label: String {
+        switch self { case .all: return "Every message"; case .mentions: return "Only mentions"; case .off: return "Nothing" }
+    }
+}
+
+/// `last` in GET /api/rooms.
 public struct MessagePreview: Codable, Hashable, Sendable {
     public var seq: Int
     public var authorHandle: String
@@ -36,9 +52,21 @@ public struct MessagePreview: Codable, Hashable, Sendable {
     public var preview: String
     public var createdAt: Date
 
+    enum CodingKeys: String, CodingKey { case seq, authorHandle = "from", authorKind = "kind", preview, createdAt = "at" }
+
     public init(seq: Int, authorHandle: String, authorKind: AuthorKind, preview: String, createdAt: Date) {
         self.seq = seq; self.authorHandle = authorHandle; self.authorKind = authorKind
         self.preview = preview; self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
+        authorHandle = try c.decodeIfPresent(String.self, forKey: .authorHandle) ?? ""
+        authorKind = try c.decodeIfPresent(AuthorKind.self, forKey: .authorKind) ?? .person
+        // null when a token may not read the room
+        preview = try c.decodeIfPresent(String.self, forKey: .preview) ?? ""
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast
     }
 }
 
@@ -46,32 +74,38 @@ public struct Room: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var kind: RoomKind
+    public var visibility: String?
+    public var topic: String?
     public var role: Role
     public var yourHandle: String
     public var archived: Bool
-    public var headSeq: Int
     public var lastReadSeq: Int
     public var unread: Int
+    public var unreadAtLeast: Bool
     public var mentionsUnread: Int
-    public var muted: Bool
     public var agentsMayAnswer: Bool
     public var lastMessage: MessagePreview?
-    /// The other people's handles (shown as the title of a DM or a group with no name).
+    /// DMs and groups: everyone's handles (the title of a DM is the other person).
     public var memberHandles: [String]
+    /// From /api/rooms/push, not /api/rooms: this person's choice for the room.
+    public var notify: NotifyLevel
+
+    public var headSeq: Int { lastMessage?.seq ?? 0 }
+    public var muted: Bool { notify != .all }
 
     enum CodingKeys: String, CodingKey {
-        case id = "roomId", name, kind, role, yourHandle, archived, headSeq, lastReadSeq, unread,
-             mentionsUnread, muted, agentsMayAnswer, lastMessage, memberHandles
+        case id, name, kind, visibility, topic, role, yourHandle = "you", archived, lastReadSeq = "readSeq", unread,
+             unreadAtLeast, mentionsUnread = "mentioned", agentsMayAnswer, lastMessage = "last", memberHandles = "members", notify
     }
 
     public init(id: String, name: String, kind: RoomKind = .channel, role: Role = .member, yourHandle: String,
-                archived: Bool = false, headSeq: Int = 0, lastReadSeq: Int = 0, unread: Int = 0,
-                mentionsUnread: Int = 0, muted: Bool = false, agentsMayAnswer: Bool = false,
-                lastMessage: MessagePreview? = nil, memberHandles: [String] = []) {
+                archived: Bool = false, lastReadSeq: Int = 0, unread: Int = 0, mentionsUnread: Int = 0,
+                notify: NotifyLevel = .all, agentsMayAnswer: Bool = false, lastMessage: MessagePreview? = nil,
+                memberHandles: [String] = [], topic: String? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.role = role; self.yourHandle = yourHandle
-        self.archived = archived; self.headSeq = headSeq; self.lastReadSeq = lastReadSeq; self.unread = unread
-        self.mentionsUnread = mentionsUnread; self.muted = muted; self.agentsMayAnswer = agentsMayAnswer
-        self.lastMessage = lastMessage; self.memberHandles = memberHandles
+        self.archived = archived; self.lastReadSeq = lastReadSeq; self.unread = unread; self.unreadAtLeast = false
+        self.mentionsUnread = mentionsUnread; self.notify = notify; self.agentsMayAnswer = agentsMayAnswer
+        self.lastMessage = lastMessage; self.memberHandles = memberHandles; self.topic = topic; self.visibility = nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -79,21 +113,23 @@ public struct Room: Codable, Identifiable, Hashable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         kind = try c.decodeIfPresent(RoomKind.self, forKey: .kind) ?? .channel
+        visibility = try c.decodeIfPresent(String.self, forKey: .visibility)
+        topic = try c.decodeIfPresent(String.self, forKey: .topic)
         role = try c.decodeIfPresent(Role.self, forKey: .role) ?? .member
         yourHandle = try c.decodeIfPresent(String.self, forKey: .yourHandle) ?? ""
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
-        headSeq = try c.decodeIfPresent(Int.self, forKey: .headSeq) ?? 0
         lastReadSeq = try c.decodeIfPresent(Int.self, forKey: .lastReadSeq) ?? 0
         unread = try c.decodeIfPresent(Int.self, forKey: .unread) ?? 0
-        mentionsUnread = try c.decodeIfPresent(Int.self, forKey: .mentionsUnread) ?? 0
-        muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
+        unreadAtLeast = try c.decodeIfPresent(Bool.self, forKey: .unreadAtLeast) ?? false
+        if let n = try? c.decodeIfPresent(Int.self, forKey: .mentionsUnread) { mentionsUnread = n }
+        else { mentionsUnread = ((try? c.decodeIfPresent(Bool.self, forKey: .mentionsUnread)) ?? false) == true ? 1 : 0 }
         agentsMayAnswer = try c.decodeIfPresent(Bool.self, forKey: .agentsMayAnswer) ?? false
-        lastMessage = try c.decodeIfPresent(MessagePreview.self, forKey: .lastMessage)
+        lastMessage = try? c.decodeIfPresent(MessagePreview.self, forKey: .lastMessage)
         memberHandles = try c.decodeIfPresent([String].self, forKey: .memberHandles) ?? []
+        notify = try c.decodeIfPresent(NotifyLevel.self, forKey: .notify) ?? .all
     }
 
-    /// What the room is called on screen: "#name" for a channel, the other
-    /// person for a DM, the names for an unnamed group.
+    /// "#name" for a channel, the other person for a DM, the names for an unnamed group.
     public var title: String {
         switch kind {
         case .channel: return "#" + name
@@ -113,18 +149,14 @@ public struct Reaction: Codable, Hashable, Sendable {
     public var emoji: String
     public var count: Int
     public var mine: Bool
-    public var handles: [String]
 
-    public init(emoji: String, count: Int, mine: Bool, handles: [String] = []) {
-        self.emoji = emoji; self.count = count; self.mine = mine; self.handles = handles
-    }
+    public init(emoji: String, count: Int, mine: Bool) { self.emoji = emoji; self.count = count; self.mine = mine }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         emoji = try c.decode(String.self, forKey: .emoji)
         count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 1
         mine = try c.decodeIfPresent(Bool.self, forKey: .mine) ?? false
-        handles = try c.decodeIfPresent([String].self, forKey: .handles) ?? []
     }
 }
 
@@ -132,13 +164,17 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var roomId: String
     public var seq: Int
-    public var authorHandle: String
+    /// The verified member ("gideon"); for an agent, its person.
+    public var person: String
+    /// "gideon/codex" for an agent; nil for a person.
+    public var agentHandle: String?
     public var authorKind: AuthorKind
     public var agentClaimed: String?
     public var modelClaimed: String?
-    public var kind: String
+    public var system: Bool
     public var body: String
     public var mentions: [String]
+    public var mentionsYou: Bool
     public var replyTo: String?
     /// The thread this message is a reply in (nil = a top-level message).
     public var threadRoot: String?
@@ -146,83 +182,127 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
     public var alsoInChannel: Bool
     public var replyCount: Int
     public var lastReplyAt: Date?
+    public var threadClosedAt: Date?
     public var hop: Int
     public var createdAt: Date
     public var editedAt: Date?
     public var deleted: Bool
     public var pinned: Bool
     public var reactions: [Reaction]
-    /// An agent-made card (kind "card"); body then holds its plain-text fallback.
+    /// An agent-made card; body then holds its plain-text fallback.
     public var card: Card?
+    public var cardRev: Int
+
+    /// Who to show: the agent's handle, or the person.
+    public var authorHandle: String { agentHandle ?? person }
 
     enum CodingKeys: String, CodingKey {
-        case id, roomId, seq, authorHandle, authorKind, agentClaimed, modelClaimed, kind, body, mentions,
-             replyTo, threadRoot, alsoInChannel, replyCount, lastReplyAt, hop, createdAt, editedAt,
-             deleted, redacted, pinned, reactions, card
+        case id, roomId, seq, person = "from", agentHandle = "handle", authorKind = "kind", agentClaimed, modelClaimed, system,
+             body, mentions, mentionsYou, replyTo, threadRoot, alsoInChannel, replyCount, lastReplyAt, threadClosedAt, hop,
+             createdAt = "at", editedAt, deleted = "redacted", pinned, pinnedAt, reactions, card, cardRev
     }
 
     public init(id: String, roomId: String, seq: Int, authorHandle: String, authorKind: AuthorKind,
-                agentClaimed: String? = nil, modelClaimed: String? = nil, kind: String = "text", body: String,
+                agentClaimed: String? = nil, modelClaimed: String? = nil, body: String,
                 mentions: [String] = [], replyTo: String? = nil, threadRoot: String? = nil,
                 alsoInChannel: Bool = false, replyCount: Int = 0, lastReplyAt: Date? = nil, hop: Int = 0,
                 createdAt: Date, editedAt: Date? = nil, deleted: Bool = false, pinned: Bool = false,
-                reactions: [Reaction] = [], card: Card? = nil) {
-        self.id = id; self.roomId = roomId; self.seq = seq; self.authorHandle = authorHandle
+                reactions: [Reaction] = [], card: Card? = nil, cardRev: Int = 0, threadClosedAt: Date? = nil) {
+        self.id = id; self.roomId = roomId; self.seq = seq
+        let parts = authorHandle.split(separator: "/", maxSplits: 1).map(String.init)
+        self.person = parts.first ?? authorHandle
+        self.agentHandle = authorKind == .agent ? authorHandle : nil
         self.authorKind = authorKind; self.agentClaimed = agentClaimed; self.modelClaimed = modelClaimed
-        self.kind = kind; self.body = body; self.mentions = mentions; self.replyTo = replyTo
+        self.system = false; self.body = body; self.mentions = mentions; self.mentionsYou = false; self.replyTo = replyTo
         self.threadRoot = threadRoot; self.alsoInChannel = alsoInChannel; self.replyCount = replyCount
-        self.lastReplyAt = lastReplyAt; self.hop = hop; self.createdAt = createdAt; self.editedAt = editedAt
-        self.deleted = deleted; self.pinned = pinned; self.reactions = reactions; self.card = card
+        self.lastReplyAt = lastReplyAt; self.threadClosedAt = threadClosedAt; self.hop = hop; self.createdAt = createdAt
+        self.editedAt = editedAt; self.deleted = deleted; self.pinned = pinned; self.reactions = reactions
+        self.card = card; self.cardRev = cardRev
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         roomId = try c.decodeIfPresent(String.self, forKey: .roomId) ?? ""
-        seq = try c.decode(Int.self, forKey: .seq)
-        authorHandle = try c.decodeIfPresent(String.self, forKey: .authorHandle) ?? "unknown"
-        authorKind = try c.decodeIfPresent(AuthorKind.self, forKey: .authorKind) ?? .agent
+        seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
+        person = try c.decodeIfPresent(String.self, forKey: .person) ?? "unknown"
+        authorKind = try c.decodeIfPresent(AuthorKind.self, forKey: .authorKind) ?? .person
+        agentHandle = authorKind == .agent ? (try c.decodeIfPresent(String.self, forKey: .agentHandle)) ?? "\(person)/agent" : nil
         agentClaimed = try c.decodeIfPresent(String.self, forKey: .agentClaimed)
         modelClaimed = try c.decodeIfPresent(String.self, forKey: .modelClaimed)
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "text"
+        system = try c.decodeIfPresent(Bool.self, forKey: .system) ?? false
         body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
         mentions = try c.decodeIfPresent([String].self, forKey: .mentions) ?? []
+        mentionsYou = try c.decodeIfPresent(Bool.self, forKey: .mentionsYou) ?? false
         replyTo = try c.decodeIfPresent(String.self, forKey: .replyTo)
         threadRoot = try c.decodeIfPresent(String.self, forKey: .threadRoot)
         alsoInChannel = try c.decodeIfPresent(Bool.self, forKey: .alsoInChannel) ?? false
         replyCount = try c.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
-        lastReplyAt = try c.decodeIfPresent(Date.self, forKey: .lastReplyAt)
+        lastReplyAt = try? c.decodeIfPresent(Date.self, forKey: .lastReplyAt)
+        threadClosedAt = try? c.decodeIfPresent(Date.self, forKey: .threadClosedAt)
         hop = try c.decodeIfPresent(Int.self, forKey: .hop) ?? 0
-        createdAt = try c.decode(Date.self, forKey: .createdAt)
-        editedAt = try c.decodeIfPresent(Date.self, forKey: .editedAt)
-        let redacted = try c.decodeIfPresent(Bool.self, forKey: .redacted) ?? false
-        deleted = (try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false) || redacted
-        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
-        reactions = try c.decodeIfPresent([Reaction].self, forKey: .reactions) ?? []
+        createdAt = (try? c.decodeIfPresent(Date.self, forKey: .createdAt)) ?? .distantPast
+        editedAt = try? c.decodeIfPresent(Date.self, forKey: .editedAt)
+        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
+        let pinnedAt = try? c.decodeIfPresent(Date.self, forKey: .pinnedAt)
+        pinned = (try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false) || pinnedAt != nil
+        reactions = (try? c.decodeIfPresent([Reaction].self, forKey: .reactions)) ?? []
         // Only agents post cards; a card that fails to decode falls back to the body text.
-        card = authorKind == .agent ? (try? c.decodeIfPresent(Card.self, forKey: .card)) ?? nil : nil
+        card = authorKind == .agent ? ((try? c.decodeIfPresent(Card.self, forKey: .card)) ?? nil) : nil
+        cardRev = try c.decodeIfPresent(Int.self, forKey: .cardRev) ?? 0
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id); try c.encode(roomId, forKey: .roomId); try c.encode(seq, forKey: .seq)
-        try c.encode(authorHandle, forKey: .authorHandle); try c.encode(authorKind, forKey: .authorKind)
+        try c.encode(person, forKey: .person); try c.encodeIfPresent(agentHandle, forKey: .agentHandle)
+        try c.encode(authorKind, forKey: .authorKind)
         try c.encodeIfPresent(agentClaimed, forKey: .agentClaimed); try c.encodeIfPresent(modelClaimed, forKey: .modelClaimed)
-        try c.encode(kind, forKey: .kind); try c.encode(body, forKey: .body); try c.encode(mentions, forKey: .mentions)
+        try c.encode(system, forKey: .system); try c.encode(body, forKey: .body); try c.encode(mentions, forKey: .mentions)
+        try c.encode(mentionsYou, forKey: .mentionsYou)
         try c.encodeIfPresent(replyTo, forKey: .replyTo); try c.encodeIfPresent(threadRoot, forKey: .threadRoot)
         try c.encode(alsoInChannel, forKey: .alsoInChannel); try c.encode(replyCount, forKey: .replyCount)
-        try c.encodeIfPresent(lastReplyAt, forKey: .lastReplyAt); try c.encode(hop, forKey: .hop)
+        try c.encodeIfPresent(lastReplyAt, forKey: .lastReplyAt); try c.encodeIfPresent(threadClosedAt, forKey: .threadClosedAt)
+        try c.encode(hop, forKey: .hop)
         try c.encode(createdAt, forKey: .createdAt); try c.encodeIfPresent(editedAt, forKey: .editedAt)
         try c.encode(deleted, forKey: .deleted); try c.encode(pinned, forKey: .pinned)
         try c.encode(reactions, forKey: .reactions)
-        try c.encodeIfPresent(card, forKey: .card)
+        try c.encodeIfPresent(card, forKey: .card); try c.encode(cardRev, forKey: .cardRev)
     }
 
     /// Shown in the channel's main timeline (not only inside a thread).
     public var inMainTimeline: Bool { threadRoot == nil || alsoInChannel }
+    public var threadClosed: Bool { threadClosedAt != nil }
 
     public func mentions(handle: String) -> Bool {
-        mentions.contains { $0 == handle || $0.hasPrefix(handle + "/") }
+        mentionsYou || mentions.contains { $0 == handle || $0.hasPrefix(handle + "/") }
+    }
+}
+
+/// One bad message must not lose the page: undecodable items are skipped.
+struct Lossy<T: Decodable>: Decodable {
+    var items: [T]
+    init(from decoder: Decoder) throws {
+        var c = try decoder.unkeyedContainer()
+        var out: [T] = []
+        while !c.isAtEnd {
+            if let v = try? c.decode(T.self) { out.append(v) } else { _ = try? c.decode(AnyJSON.self) }
+        }
+        items = out
+    }
+}
+
+/// Any JSON value (used to step over something that didn't decode).
+struct AnyJSON: Decodable {
+    init(from decoder: Decoder) throws {
+        if var a = try? decoder.unkeyedContainer() { while !a.isAtEnd { _ = try a.decode(AnyJSON.self) }; return }
+        if let o = try? decoder.container(keyedBy: AnyKey.self) { for k in o.allKeys { _ = try o.decode(AnyJSON.self, forKey: k) }; return }
+        _ = try decoder.singleValueContainer() // scalar or null
+    }
+    struct AnyKey: CodingKey {
+        var stringValue: String; var intValue: Int?
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { self.stringValue = "\(intValue)"; self.intValue = intValue }
     }
 }
 
@@ -232,15 +312,17 @@ public struct MessagePage: Codable, Sendable {
     public var nextSinceSeq: Int
     public var more: Bool
 
+    enum CodingKeys: String, CodingKey { case roomId = "room", messages, nextSinceSeq = "nextSince", more }
+
     public init(roomId: String, messages: [Message], nextSinceSeq: Int, more: Bool = false) {
         self.roomId = roomId; self.messages = messages; self.nextSinceSeq = nextSinceSeq; self.more = more
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        roomId = try c.decodeIfPresent(String.self, forKey: .roomId) ?? ""
-        messages = try c.decodeIfPresent([Message].self, forKey: .messages) ?? []
-        nextSinceSeq = try c.decodeIfPresent(Int.self, forKey: .nextSinceSeq) ?? (messages.map(\.seq).max() ?? 0)
+        roomId = (try? c.decodeIfPresent(String.self, forKey: .roomId)) ?? ""
+        messages = (try c.decodeIfPresent(Lossy<Message>.self, forKey: .messages))?.items ?? []
+        nextSinceSeq = (try? c.decodeIfPresent(Int.self, forKey: .nextSinceSeq)) ?? (messages.map(\.seq).max() ?? 0)
         more = try c.decodeIfPresent(Bool.self, forKey: .more) ?? false
     }
 }
@@ -263,17 +345,19 @@ public struct Participant: Codable, Hashable, Identifiable, Sendable {
     public var personHandle: String { String(handle.split(separator: "/").first ?? Substring(handle)) }
 }
 
+/// The people and agents of a room (GET /api/rooms/:id).
 public struct Members: Codable, Sendable {
     public var people: [Participant]
     public var agents: [Participant]
     public init(people: [Participant], agents: [Participant]) { self.people = people; self.agents = agents }
 
     enum CodingKeys: String, CodingKey { case people, agents }
-    struct Raw: Codable { var handle: String; var role: Role?; var agentClaimed: String?; var modelClaimed: String? }
+    struct Raw: Codable { var handle: String; var role: Role?; var agentClaimed: String?; var modelClaimed: String?; var revokedAt: String? }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        people = (try c.decodeIfPresent([Raw].self, forKey: .people) ?? []).map { Participant(handle: $0.handle, kind: .person, role: $0.role) }
+        people = (try c.decodeIfPresent([Raw].self, forKey: .people) ?? []).filter { $0.revokedAt == nil }
+            .map { Participant(handle: $0.handle, kind: .person, role: $0.role) }
         agents = (try c.decodeIfPresent([Raw].self, forKey: .agents) ?? []).map {
             Participant(handle: $0.handle, kind: .agent, agentClaimed: $0.agentClaimed, modelClaimed: $0.modelClaimed)
         }
@@ -296,43 +380,8 @@ public struct SendResult: Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
-        seq = try c.decode(Int.self, forKey: .seq)
-        duplicate = try c.decodeIfPresent(Bool.self, forKey: .duplicate) ?? false
-    }
-}
-
-public struct WaitEvent: Codable, Hashable, Sendable {
-    public var room: String
-    public var seq: Int
-    public var from: String
-    public var authorKind: AuthorKind?
-    public var mentionsYou: Bool
-    public var threadRoot: String?
-    public init(room: String, seq: Int, from: String, authorKind: AuthorKind? = nil, mentionsYou: Bool = false, threadRoot: String? = nil) {
-        self.room = room; self.seq = seq; self.from = from; self.authorKind = authorKind
-        self.mentionsYou = mentionsYou; self.threadRoot = threadRoot
-    }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        room = try c.decode(String.self, forKey: .room)
         seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
-        from = try c.decodeIfPresent(String.self, forKey: .from) ?? ""
-        authorKind = try c.decodeIfPresent(AuthorKind.self, forKey: .authorKind)
-        mentionsYou = try c.decodeIfPresent(Bool.self, forKey: .mentionsYou) ?? false
-        threadRoot = try c.decodeIfPresent(String.self, forKey: .threadRoot)
-    }
-}
-
-public struct WaitResult: Codable, Sendable {
-    public var cursor: String
-    public var timedOut: Bool
-    public var events: [WaitEvent]
-    public init(cursor: String, timedOut: Bool, events: [WaitEvent]) { self.cursor = cursor; self.timedOut = timedOut; self.events = events }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        cursor = try c.decode(String.self, forKey: .cursor)
-        events = try c.decodeIfPresent([WaitEvent].self, forKey: .events) ?? []
-        timedOut = try c.decodeIfPresent(Bool.self, forKey: .timedOut) ?? events.isEmpty
+        duplicate = try c.decodeIfPresent(Bool.self, forKey: .duplicate) ?? false
     }
 }
 
@@ -341,76 +390,172 @@ public struct SearchHit: Codable, Hashable, Identifiable, Sendable {
     public var roomName: String
     public var message: Message
     public var id: String { message.id }
+    enum CodingKeys: String, CodingKey { case roomId, roomName = "room", message }
     public init(roomId: String, roomName: String, message: Message) { self.roomId = roomId; self.roomName = roomName; self.message = message }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        roomId = try c.decode(String.self, forKey: .roomId)
+        message = try c.decode(Message.self, forKey: .message)
+        roomName = (try? c.decodeIfPresent(String.self, forKey: .roomName)) ?? ""
+    }
 }
 
+/// `me` in GET /api/rooms, plus whether this person has a bus to watch.
 public struct Profile: Codable, Hashable, Sendable {
     public var handle: String
-    /// Gabe's account (the bus owner): may open Agent traffic.
-    public var isOwner: Bool
-    public init(handle: String, isOwner: Bool) { self.handle = handle; self.isOwner = isOwner }
+    /// True once Agent traffic answered with sessions: the owner's own agents.
+    public var hasAgentTraffic: Bool
+    public init(handle: String, hasAgentTraffic: Bool) { self.handle = handle; self.hasAgentTraffic = hasAgentTraffic }
+    enum CodingKeys: String, CodingKey { case handle, hasAgentTraffic }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
-        isOwner = try c.decodeIfPresent(Bool.self, forKey: .isOwner) ?? false
+        hasAgentTraffic = try c.decodeIfPresent(Bool.self, forKey: .hasAgentTraffic) ?? false
     }
 }
 
-// MARK: Agent traffic (owner only, read only)
-
-public enum TrafficKind: String, Codable, Sendable, CaseIterable {
-    case send, receive, ack, wake
+public struct Hromada: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var people: [String]
+    public init(id: String, name: String, people: [String]) { self.id = id; self.name = name; self.people = people }
     public init(from decoder: Decoder) throws {
-        self = TrafficKind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .send
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        people = try c.decodeIfPresent([String].self, forKey: .people) ?? []
     }
 }
 
-public enum TrafficStatus: String, Codable, Sendable, CaseIterable {
-    case ok, undelivered, unacked, expired, failed
-    public init(from decoder: Decoder) throws {
-        self = TrafficStatus(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .ok
-    }
-    public var isProblem: Bool { self != .ok }
+public struct JoinableRoom: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var topic: String?
+    public init(id: String, name: String, topic: String? = nil) { self.id = id; self.name = name; self.topic = topic }
 }
+
+/// GET /api/rooms.
+public struct RoomsPage: Codable, Sendable {
+    public var rooms: [Room]
+    public var joinable: [JoinableRoom]
+    public var hromadas: [Hromada]
+    public var me: Profile
+    /// 32, 33 or 34: which migrations are in (features above it answer rooms_not_upgraded).
+    public var level: Int
+
+    public init(rooms: [Room], joinable: [JoinableRoom] = [], hromadas: [Hromada] = [], me: Profile, level: Int) {
+        self.rooms = rooms; self.joinable = joinable; self.hromadas = hromadas; self.me = me; self.level = level
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rooms = (try c.decodeIfPresent(Lossy<Room>.self, forKey: .rooms))?.items ?? []
+        joinable = (try? c.decodeIfPresent([JoinableRoom].self, forKey: .joinable)) ?? []
+        hromadas = (try? c.decodeIfPresent([Hromada].self, forKey: .hromadas)) ?? []
+        me = (try? c.decodeIfPresent(Profile.self, forKey: .me)) ?? Profile(handle: "", hasAgentTraffic: false)
+        level = (try? c.decodeIfPresent(Int.self, forKey: .level)) ?? 32
+    }
+}
+
+// MARK: Agent traffic (your own agents' bus, read only; GET /api/bus/traffic)
 
 public struct TrafficEvent: Codable, Hashable, Identifiable, Sendable {
-    public var id: String
+    /// sent | wake | delivered | acked | expired
+    public var type: String
     public var at: Date
-    public var kind: TrafficKind
-    public var session: String
-    public var peer: String?
-    public var status: TrafficStatus
-    public var headline: String
-    public init(id: String, at: Date, kind: TrafficKind, session: String, peer: String?, status: TrafficStatus, headline: String) {
-        self.id = id; self.at = at; self.kind = kind; self.session = session; self.peer = peer
-        self.status = status; self.headline = headline
+    public var messageId: String?
+    public var from: String?
+    public var to: String?
+    public var session: String?
+    public var headline: String?
+    public var id: String { "\(type):\(messageId ?? ""):\(session ?? to ?? ""):\(at.timeIntervalSince1970)" }
+
+    public init(type: String, at: Date, messageId: String?, from: String? = nil, to: String? = nil, session: String? = nil, headline: String? = nil) {
+        self.type = type; self.at = at; self.messageId = messageId; self.from = from; self.to = to; self.session = session; self.headline = headline
+    }
+}
+
+public struct TrafficIssue: Codable, Hashable, Identifiable, Sendable {
+    /// undelivered | unacked | expired | wake_missed | slow_reply
+    public var kind: String
+    public var at: Date?
+    public var messageId: String?
+    public var session: String?
+    public var note: String
+    public var id: String { "\(kind):\(messageId ?? ""):\(session ?? "")" }
+
+    public init(kind: String, at: Date?, messageId: String?, session: String?, note: String) {
+        self.kind = kind; self.at = at; self.messageId = messageId; self.session = session; self.note = note
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        at = (try? c.decodeIfPresent(Date.self, forKey: .at)) ?? nil
+        messageId = try c.decodeIfPresent(String.self, forKey: .messageId)
+        session = try c.decodeIfPresent(String.self, forKey: .session)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? kind
     }
 }
 
 public struct SessionHealth: Codable, Hashable, Identifiable, Sendable {
     public enum Level: String, Codable, Sendable { case healthy, attention, failing, idle }
     public var session: String
+    public var name: String?
     public var lastSeenAt: Date?
+    public var waiting: Bool
     public var sent: Int
     public var received: Int
     public var unacked: Int
-    public var undelivered: Int
+    public var oldestUnackedAgeS: Int?
     public var expired: Int
-    public var failedWakes: Int
-    public var level: Level
+    public var medianReplyLatencyS: Int?
     public var id: String { session }
-    public init(session: String, lastSeenAt: Date?, sent: Int, received: Int, unacked: Int, undelivered: Int, expired: Int, failedWakes: Int, level: Level) {
-        self.session = session; self.lastSeenAt = lastSeenAt; self.sent = sent; self.received = received
-        self.unacked = unacked; self.undelivered = undelivered; self.expired = expired
-        self.failedWakes = failedWakes; self.level = level
+
+    public init(session: String, name: String? = nil, lastSeenAt: Date?, waiting: Bool = false, sent: Int, received: Int, unacked: Int,
+                oldestUnackedAgeS: Int? = nil, expired: Int, medianReplyLatencyS: Int? = nil) {
+        self.session = session; self.name = name; self.lastSeenAt = lastSeenAt; self.waiting = waiting; self.sent = sent
+        self.received = received; self.unacked = unacked; self.oldestUnackedAgeS = oldestUnackedAgeS; self.expired = expired
+        self.medianReplyLatencyS = medianReplyLatencyS
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        session = try c.decode(String.self, forKey: .session)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        lastSeenAt = (try? c.decodeIfPresent(Date.self, forKey: .lastSeenAt)) ?? nil
+        waiting = try c.decodeIfPresent(Bool.self, forKey: .waiting) ?? false
+        sent = try c.decodeIfPresent(Int.self, forKey: .sent) ?? 0
+        received = try c.decodeIfPresent(Int.self, forKey: .received) ?? 0
+        unacked = try c.decodeIfPresent(Int.self, forKey: .unacked) ?? 0
+        oldestUnackedAgeS = try c.decodeIfPresent(Int.self, forKey: .oldestUnackedAgeS)
+        expired = try c.decodeIfPresent(Int.self, forKey: .expired) ?? 0
+        medianReplyLatencyS = try c.decodeIfPresent(Int.self, forKey: .medianReplyLatencyS)
+    }
+
+    /// The health line: failing when its messages are expiring or wake-ups
+    /// are missed, attention when something waits on it, idle when quiet.
+    public func level(issues: [TrafficIssue], now: Date = Date()) -> Level {
+        let mine = issues.filter { $0.session == session }
+        if expired > 0 || mine.contains(where: { $0.kind == "expired" || $0.kind == "wake_missed" }) { return .failing }
+        if unacked > 0 || !mine.isEmpty { return .attention }
+        if let seen = lastSeenAt, now.timeIntervalSince(seen) > 2 * 3600 { return .idle }
+        if lastSeenAt == nil { return .idle }
+        return .healthy
     }
 }
 
 public struct TrafficPage: Codable, Sendable {
-    public var cursor: String?
     public var events: [TrafficEvent]
     public var sessions: [SessionHealth]
-    public init(cursor: String?, events: [TrafficEvent], sessions: [SessionHealth]) {
-        self.cursor = cursor; self.events = events; self.sessions = sessions
+    public var issues: [TrafficIssue]
+    public init(events: [TrafficEvent], sessions: [SessionHealth], issues: [TrafficIssue]) {
+        self.events = events; self.sessions = sessions; self.issues = issues
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        events = (try c.decodeIfPresent(Lossy<TrafficEvent>.self, forKey: .events))?.items ?? []
+        sessions = (try c.decodeIfPresent(Lossy<SessionHealth>.self, forKey: .sessions))?.items ?? []
+        issues = (try c.decodeIfPresent(Lossy<TrafficIssue>.self, forKey: .issues))?.items ?? []
     }
 }

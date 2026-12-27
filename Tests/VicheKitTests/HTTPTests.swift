@@ -45,23 +45,60 @@ final class HTTPServiceTests: XCTestCase {
     func service(_ s: AuthSession = AuthSession(accessToken: "tok-1", refreshToken: "ref-1", expiresAt: Date().addingTimeInterval(3600), userID: "u", email: nil)) -> (HTTPService, MemoryStore) {
         let store = MemoryStore(s)
         let auth = AuthClient(baseURL: URL(string: "https://example.test")!, apiKey: "pk", urlSession: session)
-        return (HTTPService(base: URL(string: "https://example.test/functions/v1/viche")!, pushBase: URL(string: "https://example.test/functions/v1/viche-push")!,
+        return (HTTPService(base: URL(string: "https://example.test/api")!, pushBase: URL(string: "https://example.test/functions/v1/viche-push")!,
                             tokens: TokenProvider(store: store, auth: auth), urlSession: session), store)
     }
 
-    func testSendsBearerAndSnakeCaseBody() async throws {
-        StubProtocol.reset([.init(status: 200, body: #"{"sent":true,"id":"m1","seq":9,"duplicate":false}"#)])
+    func testPostsAsThePersonWithTheSessionCookie() async throws {
+        StubProtocol.reset([.init(status: 201, body: #"{"sent":true,"id":"m1","seq":9,"as":"gabe","kind":"person","hop":0,"mentions":["gideon"],"at":"2026-12-27T10:00:00Z"}"#)])
         let (svc, _) = service()
         let r = try await svc.send(room: "r1", body: "hi @gideon", clientMsgID: "c1", threadRoot: "t1", alsoToChannel: true)
         XCTAssertEqual(r.seq, 9)
         let req = StubProtocol.requests[0]
-        XCTAssertEqual(req.url?.path, "/functions/v1/viche/rooms/r1/messages")
+        XCTAssertEqual(req.url?.path, "/api/rooms/r1/messages")
         XCTAssertEqual(req.httpMethod, "POST")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok-1")
+        // A browser session posts as the person; a bearer token would post as an agent.
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Cookie"), "sb-access-token=tok-1")
+        XCTAssertNil(req.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Content-Type"), "application/json", "the CSRF rule")
         let json = try JSONSerialization.jsonObject(with: StubProtocol.bodies[0]) as! [String: Any]
         XCTAssertEqual(json["client_msg_id"] as? String, "c1")
         XCTAssertEqual(json["thread_root"] as? String, "t1")
-        XCTAssertEqual(json["also_send_to_channel"] as? Bool, true)
+        XCTAssertEqual(json["also_in_channel"] as? Bool, true)
+    }
+
+    func testChangesWithoutABodyStillSendJSON() async throws {
+        StubProtocol.reset([.init(status: 200, body: #"{"pinned":true}"#)])
+        let (svc, _) = service()
+        try await svc.pin(room: "r", message: "m", on: true)
+        XCTAssertEqual(StubProtocol.requests[0].url?.path, "/api/rooms/r/messages/m/pin")
+        XCTAssertEqual(StubProtocol.requests[0].value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(String(data: StubProtocol.bodies[0], encoding: .utf8), "{}")
+    }
+
+    func testReadsAndNotifyLevelsUseTheSharedPlaces() async throws {
+        StubProtocol.reset([.init(status: 200, body: #"{"reads":{"r":9}}"#), .init(status: 200, body: #"{"default":"all","rooms":{"r":"mentions"}}"#)])
+        let (svc, _) = service()
+        try await svc.markRead(room: "r", seq: 9)
+        try await svc.setNotify(room: "r", level: .mentions)
+        XCTAssertEqual(StubProtocol.requests[0].httpMethod, "PUT")
+        XCTAssertEqual(StubProtocol.requests[0].url?.path, "/api/rooms/reads")
+        let reads = try JSONSerialization.jsonObject(with: StubProtocol.bodies[0]) as! [String: Any]
+        XCTAssertEqual((reads["reads"] as? [String: Int])?["r"], 9)
+        XCTAssertEqual(StubProtocol.requests[1].httpMethod, "PATCH")
+        XCTAssertEqual(StubProtocol.requests[1].url?.path, "/api/rooms/push")
+        let push = try JSONSerialization.jsonObject(with: StubProtocol.bodies[1]) as! [String: Any]
+        XCTAssertEqual((push["rooms"] as? [String: String])?["r"], "mentions")
+    }
+
+    func testCardTapBody() async throws {
+        StubProtocol.reset([.init(status: 201, body: #"{"tapped":true,"seq":1,"action_id":"todo:push","value":"done","by":"gabe"}"#)])
+        let (svc, _) = service()
+        try await svc.cardAction(room: "r", message: "m", action: .tick(checklist: "todo", item: "push", done: true))
+        XCTAssertEqual(StubProtocol.requests[0].url?.path, "/api/rooms/r/cards/m/actions")
+        let json = try JSONSerialization.jsonObject(with: StubProtocol.bodies[0]) as! [String: Any]
+        XCTAssertEqual(json["action_id"] as? String, "todo:push")
+        XCTAssertEqual(json["value"] as? String, "done")
     }
 
     func testRefreshesOnceOn401() async throws {
@@ -72,47 +109,45 @@ final class HTTPServiceTests: XCTestCase {
         ])
         let (svc, store) = service()
         let rooms = try await svc.rooms()
-        XCTAssertEqual(rooms.count, 0)
+        XCTAssertEqual(rooms.rooms.count, 0)
         XCTAssertEqual(store.load()?.accessToken, "tok-2")
         XCTAssertEqual(StubProtocol.requests[1].url?.path, "/auth/v1/token")
-        XCTAssertEqual(StubProtocol.requests[2].value(forHTTPHeaderField: "Authorization"), "Bearer tok-2")
+        XCTAssertEqual(StubProtocol.requests[2].value(forHTTPHeaderField: "Cookie"), "sb-access-token=tok-2")
     }
 
     func testExpiredTokenIsRefreshedFirst() async throws {
         StubProtocol.reset([
             .init(status: 200, body: #"{"access_token":"tok-3","refresh_token":"ref-3","expires_in":3600,"user":{"id":"u"}}"#),
-            .init(status: 200, body: #"{"handle":"gabe","is_owner":true}"#),
+            .init(status: 200, body: #"{"rooms":[],"me":{"handle":"gabe","via":"cookie"},"level":34}"#),
         ])
         let (svc, _) = service(AuthSession(accessToken: "old", refreshToken: "r", expiresAt: Date().addingTimeInterval(-5), userID: "u", email: nil))
-        let me = try await svc.me()
-        XCTAssertTrue(me.isOwner)
-        XCTAssertEqual(StubProtocol.requests.last?.value(forHTTPHeaderField: "Authorization"), "Bearer tok-3")
+        let page = try await svc.rooms()
+        XCTAssertEqual(page.me.handle, "gabe")
+        XCTAssertEqual(StubProtocol.requests.last?.value(forHTTPHeaderField: "Cookie"), "sb-access-token=tok-3")
     }
 
     func testRoomsDisabledIsTheSetUpState() async {
-        StubProtocol.reset([.init(status: 503, body: #"{"error":{"code":"rooms_disabled","message":"off"}}"#)])
+        StubProtocol.reset([.init(status: 503, body: #"{"error":"rooms_disabled","message":"off"}"#)])
         let (svc, _) = service()
         do { _ = try await svc.rooms(); XCTFail() } catch let e as VicheError { XCTAssertEqual(e, .settingUp(code: "rooms_disabled")) } catch { XCTFail() }
     }
 
-    func testDevicesAndMuteGoToThePushFunction() async throws {
-        StubProtocol.reset([.init(status: 200, body: #"{"registered":true}"#), .init(status: 200, body: #"{"room_id":"r","muted":true}"#)])
+    func testDevicesGoToThePushFunctionWithABearer() async throws {
+        StubProtocol.reset([.init(status: 200, body: #"{"registered":true}"#)])
         let (svc, _) = service()
         try await svc.registerDevice(token: "abcd", platform: .ios, environment: .sandbox)
-        try await svc.setMuted(room: "r", muted: true)
         XCTAssertEqual(StubProtocol.requests[0].url?.path, "/functions/v1/viche-push/devices")
+        XCTAssertEqual(StubProtocol.requests[0].value(forHTTPHeaderField: "Authorization"), "Bearer tok-1")
         let json = try JSONSerialization.jsonObject(with: StubProtocol.bodies[0]) as! [String: Any]
         XCTAssertEqual(json["bundle_id"] as? String, "ai.my2b.viche")
         XCTAssertEqual(json["platform"] as? String, "ios")
-        XCTAssertEqual(StubProtocol.requests[1].url?.path, "/functions/v1/viche-push/rooms/r/mute")
-        XCTAssertEqual(StubProtocol.requests[1].httpMethod, "PUT")
     }
 
     func testTheWidgetNeverSpendsTheRefreshToken() async {
         StubProtocol.reset([.init(status: 401, body: #"{"error":{"code":"unauthorized"}}"#)])
         let store = MemoryStore(AuthSession(accessToken: "tok", refreshToken: "ref", expiresAt: Date().addingTimeInterval(3600), userID: "u", email: nil))
         let auth = AuthClient(baseURL: URL(string: "https://example.test")!, apiKey: "pk", urlSession: session)
-        let svc = HTTPService(base: URL(string: "https://example.test/functions/v1/viche")!, tokens: TokenProvider(store: store, auth: auth, mayRefresh: false), urlSession: session)
+        let svc = HTTPService(base: URL(string: "https://example.test/api")!, tokens: TokenProvider(store: store, auth: auth, mayRefresh: false), urlSession: session)
         do { try await svc.markRead(room: "r", seq: 1); XCTFail() } catch {}
         XCTAssertFalse(StubProtocol.requests.contains { $0.url?.path == "/auth/v1/token" }, "no refresh from the widget")
         XCTAssertEqual(store.load()?.refreshToken, "ref")
@@ -125,7 +160,7 @@ final class HTTPServiceTests: XCTestCase {
             .init(status: 401, body: #"{"error":{"code":"unauthorized"}}"#),
         ])
         let (svc, store) = service()
-        do { try await svc.setMuted(room: "r", muted: true); XCTFail() } catch let e as VicheError {
+        do { try await svc.registerDevice(token: "ab", platform: .ios, environment: .sandbox); XCTFail() } catch let e as VicheError {
             XCTAssertEqual(e, .server(status: 401, code: "push_unauthorized"))
         }
         XCTAssertNotNil(store.load(), "still signed in")
@@ -134,19 +169,19 @@ final class HTTPServiceTests: XCTestCase {
     func testPathPartsAreEscaped() async throws {
         StubProtocol.reset([.init(status: 200, body: "{}")])
         let (svc, _) = service()
-        try await svc.react(room: "r", message: "m", emoji: "👍", on: true)
-        XCTAssertEqual(StubProtocol.requests[0].httpMethod, "PUT")
-        XCTAssertTrue(StubProtocol.requests[0].url!.absoluteString.hasSuffix("/viche/rooms/r/messages/m/reactions/%F0%9F%91%8D"), StubProtocol.requests[0].url!.absoluteString)
+        try await svc.removeMember(room: "r", handle: "gidéon")
+        XCTAssertEqual(StubProtocol.requests[0].httpMethod, "DELETE")
+        XCTAssertTrue(StubProtocol.requests[0].url!.absoluteString.hasSuffix("/api/rooms/r/members/gid%C3%A9on"), StubProtocol.requests[0].url!.absoluteString)
     }
 
     func testIdsCannotWalkThePath() async throws {
         StubProtocol.reset([.init(status: 200, body: #"{"messages":[]}"#)])
         let (svc, _) = service()
-        _ = try await svc.thread(room: "../../admin", root: "a/b?c#d")
+        _ = try await svc.pins(room: "../../admin/a/b?c#d")
         let s = StubProtocol.requests[0].url!.absoluteString
-        XCTAssertTrue(s.hasPrefix("https://example.test/functions/v1/viche/rooms/"), s)
+        XCTAssertTrue(s.hasPrefix("https://example.test/api/rooms/"), s)
         XCTAssertFalse(s.contains("?"), s)
-        XCTAssertTrue(s.contains("a%2Fb%3Fc%23d"), s)
+        XCTAssertTrue(s.contains("a%2Fb%3Fc%23d/pins"), s)
     }
 
     func testSignInWrongPasswordIsUnauthorized() async {

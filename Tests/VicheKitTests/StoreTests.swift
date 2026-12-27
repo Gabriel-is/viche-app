@@ -82,9 +82,11 @@ final class StoreTests: XCTestCase {
         XCTAssertGreaterThan(fam.unread, 0)
         XCTAssertEqual(fam.mentionsUnread, 1, "gideon mentioned @gabe")
         XCTAssertEqual(store.room(dm)?.unread, 2)
-        XCTAssertTrue(store.profile?.isOwner ?? false)
-        // Muted rooms count only mentions toward the badge.
-        XCTAssertEqual(store.totalUnread, store.rooms.filter { !$0.muted }.reduce(0) { $0 + $1.unread })
+        XCTAssertEqual(store.profile?.handle, "gabe")
+        XCTAssertEqual(store.level, 34)
+        XCTAssertEqual(store.room(DemoService.homework)?.notify, .mentions, "levels come from the push choices")
+        // "Only mentions" rooms count only mentions toward the badge.
+        XCTAssertEqual(store.totalUnread, store.rooms.filter { !$0.muted }.reduce(0) { $0 + $1.unread } + store.rooms.filter(\.muted).reduce(0) { $0 + $1.mentionsUnread })
     }
 
     func testSettingUpIsACalmStateNotAnError() async {
@@ -100,7 +102,7 @@ final class StoreTests: XCTestCase {
         await store.open(room: dm)
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(store.room(dm)?.unread, 0)
-        let server = try await demo.rooms().first { $0.id == dm }
+        let server = try await demo.rooms().rooms.first { $0.id == dm }
         XCTAssertEqual(server?.unread, 0)
     }
 
@@ -108,7 +110,7 @@ final class StoreTests: XCTestCase {
         let (_, demo) = makeStore()
         try await demo.markRead(room: dm, seq: 500)
         try await demo.markRead(room: dm, seq: 3)
-        let r = try await demo.rooms().first { $0.id == dm }
+        let r = try await demo.rooms().rooms.first { $0.id == dm }
         XCTAssertEqual(r?.lastReadSeq, 500)
     }
 
@@ -200,11 +202,11 @@ final class StoreTests: XCTestCase {
         await store.refresh()
         await store.open(room: builds)
         let board = store.timeline(room: builds).first { $0.id == "m-board" }!
-        await store.cardTap(board, action: CardAction(block: "todo", item: "b", value: true, revision: board.card!.revision))
+        await store.cardTap(board, action: .tick(checklist: "todo", item: "push", done: true))
         let actions = await demo.cardActions
-        XCTAssertEqual(actions.last?.item, "b")
+        XCTAssertEqual(actions.last, CardAction(actionId: "todo:push", value: "done"))
         let updated = store.timeline(room: builds).first { $0.id == "m-board" }!
-        XCTAssertEqual(updated.card?.revision, 4)
+        XCTAssertEqual(updated.cardRev, board.cardRev + 1, "the agent's update shows without a new seq (latest page re-read)")
         guard case .checklist(_, let items, _)? = updated.card?.blocks.first(where: { if case .checklist = $0 { return true }; return false }) else { return XCTFail() }
         XCTAssertTrue(items.allSatisfy(\.done))
     }
@@ -215,17 +217,24 @@ final class StoreTests: XCTestCase {
         let hw = "11111111-0000-4000-8000-000000000004" // gabe is a member here, not the owner
         await store.setAgentsMayAnswer(hw, true)
         XCTAssertEqual(store.room(hw)?.agentsMayAnswer, false)
+        var wider = AgentPerms(); wider["answer_on_mention"] = true
         do {
-            try await demo.setAgentPolicy(room: hw, policy: AgentPolicy(personHandle: "gideon", mayPost: true, mayAnswerWhenMentioned: true))
+            try await demo.setPerms(room: hw, handle: "gabe", perms: wider)
             XCTFail("a member can't widen")
         } catch let e as VicheError { XCTAssertEqual(e, .refused(code: "room_owner_only", message: "")) }
+        var narrower = AgentPerms(); narrower["post"] = false
+        try await demo.setPerms(room: hw, handle: "gabe", perms: narrower) // narrowing your own is fine
+        do {
+            try await demo.setPerms(room: hw, handle: "gideon", perms: narrower)
+            XCTFail("a member can't change someone else's")
+        } catch {}
         await store.setAgentsMayAnswer(family, true)
         XCTAssertEqual(store.room(family)?.agentsMayAnswer, true)
     }
 
-    func testLiveWaitPicksUpNewMessages() async throws {
+    func testLivePollingPicksUpNewMessages() async throws {
         let (store, demo) = makeStore()
-        store.liveWaitSeconds = 1
+        store.pollSeconds = 0.1
         await store.refresh()
         await store.open(room: family)
         store.startLive()
@@ -264,7 +273,7 @@ final class StoreTests: XCTestCase {
         let b = VicheStore(service: demo, local: local, signedIn: true)
         await b.refresh()
         try await Task.sleep(nanoseconds: 200_000_000)
-        let r = try await demo.rooms().first { $0.id == dm }
+        let r = try await demo.rooms().rooms.first { $0.id == dm }
         XCTAssertEqual(r?.unread, 0)
     }
 
@@ -291,10 +300,10 @@ final class StoreTests: XCTestCase {
 
     func testAgentTrafficIsOwnerOnlyAndReportsProblems() async throws {
         let demo = DemoService()
-        let page = try await demo.agentTraffic(cursor: nil)
-        XCTAssertTrue(page.events.contains { $0.status == .failed && $0.kind == .wake })
-        XCTAssertTrue(Set(page.events.map(\.status)).isSuperset(of: [.undelivered, .unacked, .expired, .failed]))
-        XCTAssertTrue(page.sessions.contains { $0.level == .failing })
+                let page2 = try await demo.agentTraffic(since: "24h")
+        XCTAssertTrue(Set(page2.issues.map(\.kind)).isSuperset(of: ["undelivered", "unacked", "expired", "wake_missed"]))
+        XCTAssertTrue(page2.sessions.contains { $0.level(issues: page2.issues) == .failing })
+        XCTAssertTrue(page2.events.contains { $0.type == "wake" })
     }
 
     func testSignOutDropsTheOutboxSoTheNextPersonSendsNothing() async throws {

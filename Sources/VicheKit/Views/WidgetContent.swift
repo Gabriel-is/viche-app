@@ -33,6 +33,7 @@ public struct AttentionContent<Action: View>: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(rows.first.map { "\($0.title)" } ?? "Viche").font(.headline).lineLimit(1)
                     Text(rows.first.flatMap { r in r.lastAuthor.map { "\($0): \(r.lastPreview ?? "")" } } ?? "All caught up")
+                        .privacySensitive() // hidden on a locked Lock Screen
                         .font(.caption).lineLimit(2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,6 +50,7 @@ public struct AttentionContent<Action: View>: View {
                     if let r = rows.first {
                         Text(r.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
                         Text(r.lastPreview ?? "").font(VFont.caption).foregroundStyle(p.secondary).lineLimit(2)
+                            .privacySensitive() // hidden on a locked Lock Screen
                     } else {
                         Text("All caught up").font(VFont.caption).foregroundStyle(p.secondary)
                     }
@@ -75,6 +77,7 @@ public struct AttentionContent<Action: View>: View {
                                     }
                                     Text(r.lastAuthor.map { "\($0): \(r.lastPreview ?? "")" } ?? "")
                                         .font(VFont.caption).foregroundStyle(p.secondary).lineLimit(1)
+                                        .privacySensitive()
                                 }
                                 Spacer(minLength: 4)
                                 markRead(r)
@@ -105,6 +108,7 @@ public struct RoomContent<Action: View>: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(r.title).font(.headline).lineLimit(1)
                     Text("\(r.lastAuthor ?? ""): \(r.lastPreview ?? "")").font(.caption).lineLimit(2)
+                        .privacySensitive() // hidden on a locked Lock Screen
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -122,6 +126,7 @@ public struct RoomContent<Action: View>: View {
                         }
                     }
                     Text(r.lastPreview ?? "No messages yet").font(VFont.meta).foregroundStyle(p.text).lineLimit(size == .small ? 3 : 2)
+                        .privacySensitive() // hidden on a locked Lock Screen
                     Spacer(minLength: 0)
                     HStack {
                         if let at = r.lastAt { Text(RelativeTime.short(at)).font(VFont.caption).foregroundStyle(p.tertiary) }

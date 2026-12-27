@@ -22,6 +22,10 @@ public final class VicheStore {
     public private(set) var members: [String: Members] = [:]
     public private(set) var directory: [Participant] = []
     public private(set) var pins: [String: [Message]] = [:]
+    public private(set) var joinable: [JoinableRoom] = []
+    public private(set) var hromadas: [Hromada] = []
+    /// 32, 33 or 34: which server features answer (the rest say rooms_not_upgraded).
+    public private(set) var level = 32
     public private(set) var outbox: [PendingMessage] = []
     public private(set) var offline = false
     public var banner: String?
@@ -36,10 +40,13 @@ public final class VicheStore {
     let queue: SendQueue
     let secure: SecureStore?
     let auth: AuthClient?
-    var cursor: String?
     var liveTask: Task<Void, Never>?
     var setupRetry: Task<Void, Never>?
-    public var liveWaitSeconds = 25
+    var trafficProbed = false
+    /// The web app's polling rhythm (specs/viche-api.md): the open room every
+    /// 2 s, the room list every 8 s, the open room's latest page (edits,
+    /// reactions, reply counts don't move seq) every 15 s.
+    public var pollSeconds: Double = 2
 
     public init(service: VicheService, local: LocalStore, secure: SecureStore? = nil, auth: AuthClient? = nil, signedIn: Bool = true) {
         self.service = service
@@ -72,10 +79,15 @@ public final class VicheStore {
 
     // MARK: Sign-in
 
+    static let ownerFile = "owner.json"
+
     public func signIn(email: String, password: String) async throws {
         guard let auth, let secure else { return }
         let s = try await auth.signIn(email: email.trimmingCharacters(in: .whitespaces), password: password)
+        // Someone else's things stay with them: a different person starts clean.
+        if let prev = local.read(Self.ownerFile, as: [String: String].self)?["user"], prev != s.userID { await wipeData() }
         try secure.save(s)
+        local.write(Self.ownerFile, ["user": s.userID])
         phase = .loading
         await refresh()
     }
@@ -95,20 +107,21 @@ public final class VicheStore {
     /// and disk), drafts, cache, widgets. The next person starts clean.
     func forget() async {
         stopLive()
-        // A dead login can't unregister (no token); remember to do it later.
-        if let t = UserDefaults.standard.string(forKey: Self.apnsTokenKey) {
-            UserDefaults.standard.set(t, forKey: Self.staleTokenKey)
-            UserDefaults.standard.removeObject(forKey: Self.apnsTokenKey)
-        }
         setupRetry?.cancel()
         secure?.clear()
-        await queue.clear()
-        local.wipe()
-        rooms = []; messages = [:]; threads = [:]; members = [:]; pins = [:]; directory = []
-        profile = nil; outbox = []; drafts = Drafts(); cursor = nil; visibleRoom = nil; visibleThread = nil
+        await wipeData()
         phase = .signedOut
         writeWidgets()
         setBadge(0)
+    }
+
+    /// Everything kept on the device for the person: outbox (memory and
+    /// disk), drafts, cache, widgets.
+    func wipeData() async {
+        await queue.clear()
+        local.wipe()
+        rooms = []; messages = [:]; threads = [:]; members = [:]; pins = [:]; directory = []; joinable = []; hromadas = []
+        profile = nil; outbox = []; drafts = Drafts(); visibleRoom = nil; visibleThread = nil; trafficProbed = false
     }
 
     // MARK: Loading
@@ -120,8 +133,18 @@ public final class VicheStore {
             phase = .settingUp
             scheduleSetupRetry()
         case .unauthorized:
-            // The login is gone for good (a refresh was already tried): forget it all.
-            if secure != nil && phase != .signedOut { phase = .signedOut; Task { await forget() } }
+            // The login expired for good (a refresh was already tried). Keep the
+            // queued sends and the cache for when the same person signs back in
+            // (the contract's rule); signIn wipes them if someone else does.
+            if secure != nil && phase != .signedOut {
+                stopLive(); secure?.clear(); phase = .signedOut
+                if let t = UserDefaults.standard.string(forKey: Self.apnsTokenKey) {
+                    UserDefaults.standard.set(t, forKey: Self.staleTokenKey)
+                    UserDefaults.standard.removeObject(forKey: Self.apnsTokenKey)
+                }
+            }
+        case .notUpgraded:
+            break // that feature just isn't there yet
         case .offline:
             offline = true
             if phase == .loading { phase = rooms.isEmpty ? .loading : .ready }
@@ -142,19 +165,42 @@ public final class VicheStore {
     /// Rooms (and the visible room's new messages) from the server.
     public func refresh() async {
         do {
-            async let p = service.me()
-            async let r = service.rooms()
-            let (prof, list) = try await (p, r)
-            profile = prof
-            rooms = list
+            async let pageCall = service.rooms()
+            async let levelsCall = service.notifyLevels()
+            let page = try await pageCall
+            let levels = (try? await levelsCall) ?? [:]
+            apply(page, levels: levels)
             offline = false
+            await retryStaleUnregister() // before .ready starts push registration
             if phase != .ready { phase = .ready }
             applyPendingWidgetReads()
-            await retryStaleUnregister()
+            await probeTraffic()
             await flushOutbox()
             if let v = visibleRoom { await loadNew(room: v) }
             persist()
         } catch { handle(error) }
+    }
+
+    func apply(_ page: RoomsPage, levels: [String: NotifyLevel]? = nil) {
+        let old = Dictionary(rooms.map { ($0.id, $0.notify) }, uniquingKeysWith: { a, _ in a })
+        rooms = page.rooms.map { r in var r = r; r.notify = levels?[r.id] ?? old[r.id] ?? .all; return r }
+        joinable = page.joinable
+        hromadas = page.hromadas
+        level = page.level
+        profile = Profile(handle: page.me.handle, hasAgentTraffic: profile?.hasAgentTraffic ?? false)
+        // Everyone in your Hromadas can be @mentioned, and so can every agent you've seen.
+        var seen = Set<String>()
+        directory = (hromadas.flatMap(\.people).map { Participant(handle: $0, kind: .person) } + members.values.flatMap(\.agents) + directory)
+            .filter { seen.insert($0.handle).inserted }
+    }
+
+    /// Agent traffic is your own agents' bus: show it only to someone who has one (Gabe).
+    func probeTraffic() async {
+        guard !trafficProbed else { return }
+        trafficProbed = true
+        if let t = try? await service.agentTraffic(since: "2d"), !t.sessions.isEmpty {
+            profile?.hasAgentTraffic = true
+        }
     }
 
     public func room(_ id: String) -> Room? { rooms.first { $0.id == id } }
@@ -170,8 +216,9 @@ public final class VicheStore {
             async let m = service.members(room: id)
             async let pinned = service.pins(room: id)
             members[id] = try await m
-            pins[id] = (try? await pinned) ?? []
-            if directory.isEmpty { directory = (try? await service.directory()) ?? [] }
+            pins[id] = level >= 33 ? ((try? await pinned) ?? []) : []
+            var seen = Set<String>()
+            directory = (directory + (members[id]?.everyone ?? [])).filter { seen.insert($0.handle).inserted }
             persist()
         } catch { handle(error) }
     }
@@ -181,8 +228,14 @@ public final class VicheStore {
         do {
             let page = try await service.messages(room: id, sinceSeq: since, limit: 100)
             merge(page.messages, into: id)
+            if offline { offline = false; await flushOutbox() }
             if visibleRoom == id { markVisibleRead() }
         } catch { handle(error) }
+    }
+
+    /// Re-read the latest page: edits, reactions, pins and reply counts don't move seq.
+    public func reloadLatest(room id: String) async {
+        do { merge(try await service.messages(room: id, sinceSeq: nil, limit: 50).messages, into: id) } catch { handle(error) }
     }
 
     /// The thread sheet opened: it is now the one on screen.
@@ -232,7 +285,12 @@ public final class VicheStore {
         do { try await service.markRead(room: id, seq: seq) } catch { handle(error) }
     }
 
-    public var totalUnread: Int { rooms.reduce(0) { $0 + ($1.muted ? $1.mentionsUnread : $1.unread) } }
+    /// The app badge: what this person asked to be told about.
+    public var totalUnread: Int {
+        rooms.reduce(0) { n, r in
+            switch r.notify { case .all: return n + r.unread; case .mentions: return n + r.mentionsUnread; case .off: return n }
+        }
+    }
 
     // MARK: Sending
 
@@ -294,8 +352,8 @@ public final class VicheStore {
 
     func loadAfterChange(_ m: Message) async {
         if let t = m.threadRoot ?? (threads[m.id] != nil ? m.id : nil) { await loadThread(room: m.roomId, root: t) }
-        // Edits come back with a new seq, so "since" picks them up.
-        await loadNew(room: m.roomId)
+        // Changes don't move seq: re-read the latest page.
+        await reloadLatest(room: m.roomId)
         persist()
     }
 
@@ -305,14 +363,21 @@ public final class VicheStore {
 
     public func startConversation(kind: RoomKind, name: String?, handles: [String]) async -> Room? {
         do {
-            let r = try await service.createConversation(kind: kind, name: name, handles: handles)
+            let id = kind == .dm && handles.count == 1
+                ? try await service.openDM(handle: handles[0])
+                : try await service.createRoom(kind: kind == .dm ? .group : kind, name: name, members: handles)
             await refresh()
-            return r
+            return room(id)
         } catch { handle(error); return nil }
     }
 
-    public func loadDirectory() async {
-        do { directory = try await service.directory() } catch { handle(error) }
+    public func join(_ room: JoinableRoom) async -> Room? {
+        do { try await service.join(room: room.id); await refresh(); return self.room(room.id) } catch { handle(error); return nil }
+    }
+
+    /// People you can start a conversation with (everyone in your Hromadas).
+    public var people: [String] {
+        Array(Set(hromadas.flatMap(\.people) + rooms.flatMap(\.memberHandles))).filter { $0 != profile?.handle }.sorted()
     }
 
     /// Who can be @mentioned here: the room's people and agents, plus anyone's agents you know of.
@@ -323,9 +388,10 @@ public final class VicheStore {
 
     // MARK: Room switches
 
-    public func setMuted(_ room: String, _ muted: Bool) async {
-        if let i = rooms.firstIndex(where: { $0.id == room }) { rooms[i].muted = muted }
-        do { try await service.setMuted(room: room, muted: muted) } catch { handle(error); await refresh() }
+    /// Which notifications this room sends (shared with the web app's choices).
+    public func setNotify(_ room: String, _ level: NotifyLevel) async {
+        if let i = rooms.firstIndex(where: { $0.id == room }) { rooms[i].notify = level }
+        do { try await service.setNotify(room: room, level: level) } catch { handle(error); await refresh() }
         persist()
     }
 
@@ -337,41 +403,43 @@ public final class VicheStore {
 
     // MARK: Live
 
-    /// Foreground: long-poll for new messages. Background: push takes over.
+    /// Foreground: poll like the web app. Background: push takes over.
     public func startLive() {
         guard liveTask == nil, phase != .signedOut else { return }
         liveTask = Task { [weak self] in
-            var backoff: UInt64 = 1
+            var tick = 0
+            var backoff: Double = 1
             while !Task.isCancelled {
                 guard let self else { return }
-                do {
-                    let r = try await self.service.wait(cursor: self.cursor, timeoutSeconds: self.liveWaitSeconds)
-                    self.cursor = r.cursor
-                    backoff = 1
-                    if self.offline { self.offline = false; await self.flushOutbox() }
-                    if !r.events.isEmpty { await self.apply(r.events) }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    self.handle(error)
-                    if self.phase == .signedOut || self.phase == .settingUp { self.liveTask = nil; return }
-                    try? await Task.sleep(nanoseconds: backoff * 1_000_000_000)
-                    backoff = min(backoff * 2, 30)
-                    if (error as? VicheError) == .offline { await self.refresh() }
-                }
+                let wait = self.offline ? backoff : self.pollSeconds
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                if Task.isCancelled { return }
+                tick += 1
+                await self.tickLive(tick)
+                if self.phase == .signedOut || self.phase == .settingUp { self.liveTask = nil; return }
+                backoff = self.offline ? min(backoff * 2, 30) : 1
             }
         }
     }
 
-    public func stopLive() { liveTask?.cancel(); liveTask = nil }
-
-    func apply(_ events: [WaitEvent]) async {
-        let rooms = Set(events.map(\.room))
-        if let r = try? await service.rooms() { self.rooms = r }
-        for id in rooms where messages[id] != nil || id == visibleRoom { await loadNew(room: id) }
-        for e in events { if let t = e.threadRoot, t == visibleThread { await loadThread(room: e.room, root: t) } }
-        persist()
+    func tickLive(_ tick: Int) async {
+        let wasOffline = offline
+        if let v = visibleRoom {
+            await loadNew(room: v)
+            if tick % 8 == 0 { await reloadLatest(room: v) }
+            if let t = visibleThread, tick % 3 == 0 { await loadThread(room: v, root: t) }
+        }
+        if tick % 4 == 0 || wasOffline {
+            do {
+                apply(try await service.rooms())
+                offline = false
+                if wasOffline { await flushOutbox() }
+                persist()
+            } catch { handle(error) }
+        }
     }
+
+    public func stopLive() { liveTask?.cancel(); liveTask = nil }
 
     // MARK: Notifications and deep links
 

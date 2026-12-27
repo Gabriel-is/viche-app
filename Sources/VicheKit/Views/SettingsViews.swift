@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// App settings: look, notifications, account, access tokens.
+/// App settings: look, notifications, account, agent tokens.
 public struct SettingsView: View {
     @Environment(\.palette) var p
     @Environment(\.dismiss) var dismiss
@@ -8,6 +8,7 @@ public struct SettingsView: View {
     let store: VicheStore
     @AppStorage("viche.theme") var theme: ThemeChoice = .system
     @State var tokens: [AccessToken] = []
+    @State var error: String?
 
     public init(store: VicheStore) { self.store = store }
 
@@ -29,23 +30,30 @@ public struct SettingsView: View {
                         #endif
                     }
                 } header: { Text("Notifications") } footer: {
-                    Text("Mute a conversation from its settings. Muted conversations still notify you when someone mentions you.")
+                    Text("Choose what each conversation tells you in its settings: every message, only mentions, or nothing. The same choices apply on the web.")
                 }
                 Section {
                     ForEach(tokens.filter { !$0.revoked }) { t in
                         HStack {
                             VStack(alignment: .leading) {
-                                Text(t.label)
-                                Text("\(t.scope) · used \(t.lastUsedAt.map { RelativeTime.short($0) } ?? "never")").font(VFont.caption).foregroundStyle(p.tertiary)
+                                Text(t.name)
+                                Text("\(t.scopes.joined(separator: ", ")) · used \(t.lastUsedAt.map { RelativeTime.short($0) } ?? "never")")
+                                    .font(VFont.caption).foregroundStyle(p.tertiary)
                             }
                             Spacer()
-                            Button("Revoke", role: .destructive) { Task { try? await store.service.revokeToken(id: t.id); await loadTokens() } }
-                                .accessibilityIdentifier("token.revoke.\(t.id)")
+                            Button("Revoke", role: .destructive) {
+                                Task {
+                                    do { try await store.service.revokeToken(id: t.id) } catch let e as VicheError { error = e.userMessage } catch {}
+                                    await loadTokens()
+                                }
+                            }
+                            .accessibilityIdentifier("token.revoke.\(t.id)")
                         }
                     }
                     if tokens.filter({ !$0.revoked }).isEmpty { Text("No agent tokens.").foregroundStyle(p.secondary) }
+                    if let error { Text(error).foregroundStyle(p.bad) }
                 } header: { Text("Agent tokens") } footer: {
-                    Text("Tokens let your agents read and post in your conversations. Revoking one cuts that agent off at once.")
+                    Text("Tokens let your agents read and post in your conversations. Revoking one cuts that agent off at once. New tokens are made on the web: https://my2b.ai/go/viche/")
                 }
                 Section("Account") {
                     if let h = store.profile?.handle, !h.isEmpty { LabeledContent("Signed in as", value: h) }
@@ -70,16 +78,15 @@ public struct SettingsView: View {
     func loadTokens() async { tokens = (try? await store.service.tokens()) ?? [] }
 }
 
-/// One conversation's switches, people and permissions. Owners can widen
-/// permissions; everyone else can only narrow what their own agents may do.
+/// One conversation's switches, people and permissions. Only an owner
+/// widens anything; everyone else can only narrow what their own agents may
+/// do. The server enforces this too (GET/PATCH /api/rooms/:id/settings).
 public struct RoomSettingsView: View {
     @Environment(\.palette) var p
     @Environment(\.dismiss) var dismiss
     @Bindable var store: VicheStore
     let roomID: String
-    @State var policies: [AgentPolicy] = []
-    @State var invites: [Invite] = []
-    @State var audit: [AuditEntry] = []
+    @State var settings: RoomSettings?
     @State var created: CreatedInvite?
     @State var inviteRole: Role = .member
     @State var error: String?
@@ -93,10 +100,12 @@ public struct RoomSettingsView: View {
         Form {
             if let r = room {
                 Section {
-                    Toggle("Mute", isOn: Binding(get: { r.muted }, set: { v in Task { await store.setMuted(roomID, v) } }))
-                        .accessibilityIdentifier("room.mute")
+                    Picker("Notify me about", selection: Binding(get: { r.notify }, set: { v in Task { await store.setNotify(roomID, v) } })) {
+                        ForEach(NotifyLevel.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .accessibilityIdentifier("room.notify")
                     if isOwner {
-                        Toggle("Agents may answer when mentioned", isOn: Binding(get: { r.agentsMayAnswer }, set: { v in Task { await store.setAgentsMayAnswer(roomID, v) } }))
+                        Toggle("Agents may answer when mentioned", isOn: Binding(get: { r.agentsMayAnswer }, set: { v in Task { await store.setAgentsMayAnswer(roomID, v); await load() } }))
                             .accessibilityIdentifier("room.agentsMayAnswer")
                     } else {
                         LabeledContent("Agents may answer when mentioned", value: r.agentsMayAnswer ? "On" : "Off")
@@ -106,78 +115,75 @@ public struct RoomSettingsView: View {
                          : "Only the owner can change whether agents answer on their own.")
                 }
 
-                Section("People") {
-                    ForEach(store.members[roomID]?.people ?? []) { person in
-                        HStack {
-                            Text(person.handle)
-                            Spacer()
-                            if isOwner && person.handle != r.yourHandle {
-                                Menu((person.role ?? .member).rawValue.capitalized) {
-                                    Button("Member (can post)") { Task { await setRole(person.handle, .member) } }
-                                    Button("Viewer (read only)") { Task { await setRole(person.handle, .viewer) } }
-                                    Divider()
-                                    Button("Remove from conversation", role: .destructive) { Task { await remove(person.handle) } }
-                                }
-                                .fixedSize()
-                            } else {
-                                Text((person.role ?? .member).rawValue.capitalized).foregroundStyle(p.secondary)
-                            }
-                        }
-                    }
-                }
-
-                Section {
-                    ForEach(policies) { pol in
-                        PolicyRow(policy: pol, canWiden: isOwner, canEdit: isOwner || pol.personHandle == r.yourHandle) { new in
-                            Task { await setPolicy(new) }
-                        }
-                    }
-                } header: { Text("What each person's agents may do") } footer: {
-                    Text("Agents always act for a person and never get more than that person has. Only the owner can allow more.")
-                }
-
-                if isOwner {
-                    Section {
-                        ForEach(invites.filter(\.isActive)) { inv in
+                if let s = settings {
+                    Section("People") {
+                        ForEach(s.people.filter { !$0.revoked }) { person in
                             HStack {
-                                VStack(alignment: .leading) {
-                                    Text("\(inv.role.rawValue.capitalized) invite")
-                                    Text("expires \(inv.expiresAt.formatted(date: .abbreviated, time: .omitted))").font(VFont.caption).foregroundStyle(p.tertiary)
-                                }
+                                Text(person.handle + (person.you ? " (you)" : ""))
                                 Spacer()
-                                Button("Revoke", role: .destructive) { Task { try? await store.service.revokeInvite(room: roomID, invite: inv.id); await load() } }
-                            }
-                        }
-                        if let c = created {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Send this link to the person yourself. It works once and is shown only now.").font(VFont.caption).foregroundStyle(p.secondary)
-                                Text(c.acceptLink).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
-                                ShareLink("Share link", item: c.acceptLink)
-                            }
-                        }
-                        HStack {
-                            Picker("Role", selection: $inviteRole) {
-                                Text("Member").tag(Role.member)
-                                Text("Viewer").tag(Role.viewer)
-                            }
-                            Button("Make invite") {
-                                Task {
-                                    do { created = try await store.service.createInvite(room: roomID, role: inviteRole, expiresDays: 7); await load() } catch let e as VicheError { error = e.userMessage } catch {}
+                                Text(person.role.rawValue.capitalized).foregroundStyle(p.secondary)
+                                if isOwner && !person.you && person.role != .owner {
+                                    Menu {
+                                        Button("Remove from conversation", role: .destructive) { Task { await remove(person.handle) } }
+                                    } label: { Image(systemName: "ellipsis.circle") }
+                                    .menuStyle(.borderlessButton).fixedSize()
+                                    .accessibilityLabel("More for \(person.handle)")
                                 }
                             }
-                            .accessibilityIdentifier("invite.create")
                         }
-                    } header: { Text("Invites") }
+                    }
+
+                    if s.level >= 34 {
+                        Section {
+                            ForEach(s.people.filter { $0.agentPerms != nil && !$0.revoked }) { person in
+                                PermsRow(person: person, words: s.words, canWiden: s.canWiden,
+                                         canNarrow: s.canWiden || (person.you && s.canNarrowOwn)) { new in Task { await setPerms(person.handle, new) } }
+                            }
+                        } header: { Text("What each person's agents may do") } footer: {
+                            Text("Agents act for a person and never get more than that person has. Only the owner can allow more.")
+                        }
+                    }
+
+                    if isOwner {
+                        Section {
+                            ForEach(s.invites.filter(\.isActive)) { inv in
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text("\(inv.role.rawValue.capitalized) invite")
+                                        if let e = inv.expiresAt { Text("expires \(e.formatted(date: .abbreviated, time: .omitted))").font(VFont.caption).foregroundStyle(p.tertiary) }
+                                    }
+                                    Spacer()
+                                    Button("Revoke", role: .destructive) { Task { await revokeInvite(inv.id) } }
+                                        .accessibilityIdentifier("invite.revoke.\(inv.id)")
+                                }
+                            }
+                            if let c = created {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("Send this link to the person yourself. It works once and is shown only now.").font(VFont.caption).foregroundStyle(p.secondary)
+                                    Text(c.link).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
+                                    ShareLink("Share link", item: c.link)
+                                }
+                            }
+                            HStack {
+                                Picker("Role", selection: $inviteRole) {
+                                    Text("Member").tag(Role.member)
+                                    Text("Viewer").tag(Role.viewer)
+                                }
+                                Button("Make invite") { Task { await makeInvite() } }
+                                    .accessibilityIdentifier("invite.create")
+                            }
+                        } header: { Text("Invites (Hromada)") }
+                    }
 
                     Section("Activity log") {
-                        ForEach(audit.prefix(50)) { e in
+                        ForEach(s.events.prefix(50)) { e in
                             HStack {
                                 Text(e.sentence)
                                 Spacer()
                                 Text(RelativeTime.short(e.at)).font(VFont.caption).foregroundStyle(p.tertiary)
                             }
                         }
-                        if audit.isEmpty { Text("Nothing yet.").foregroundStyle(p.secondary) }
+                        if s.events.isEmpty { Text("Nothing yet.").foregroundStyle(p.secondary) }
                     }
                 }
                 if let error { Text(error).foregroundStyle(p.bad) }
@@ -191,55 +197,51 @@ public struct RoomSettingsView: View {
         .task { await load() }
     }
 
+    func run(_ f: () async throws -> Void) async {
+        do { try await f(); error = nil } catch let e as VicheError { error = e.userMessage } catch { self.error = "That didn't work." }
+        await load()
+    }
+
     func load() async {
-        let s = store.service
-        policies = (try? await s.agentPolicy(room: roomID)) ?? []
-        if isOwner {
-            invites = (try? await s.invites(room: roomID)) ?? []
-            audit = (try? await s.audit(room: roomID)) ?? []
-        }
-        await store.open(room: roomID)
+        do { settings = try await store.service.settings(room: roomID) } catch let e as VicheError {
+            if case .notUpgraded = e {} else { error = e.userMessage }
+        } catch {}
     }
 
-    func setRole(_ h: String, _ r: Role) async {
-        do { try await store.service.setRole(room: roomID, handle: h, role: r); await load() } catch let e as VicheError { error = e.userMessage } catch {}
-    }
-
-    func remove(_ h: String) async {
-        do { try await store.service.removeMember(room: roomID, handle: h); await load() } catch let e as VicheError { error = e.userMessage } catch {}
-    }
-
-    func setPolicy(_ pol: AgentPolicy) async {
-        do { try await store.service.setAgentPolicy(room: roomID, policy: pol); await load() } catch let e as VicheError { error = e.userMessage } catch {}
+    func remove(_ h: String) async { await run { try await store.service.removeMember(room: roomID, handle: h) } }
+    func setPerms(_ h: String, _ perms: AgentPerms) async { await run { try await store.service.setPerms(room: roomID, handle: h, perms: perms) } }
+    func revokeInvite(_ id: String) async { await run { try await store.service.revokeInvite(room: roomID, invite: id) } }
+    func makeInvite() async {
+        await run { created = try await store.service.createInvite(room: roomID, role: inviteRole, expiresDays: 7) }
     }
 }
 
-struct PolicyRow: View {
+struct PermsRow: View {
     @Environment(\.palette) var p
-    let policy: AgentPolicy
+    let person: SettingsPerson
+    let words: [String: String]
     let canWiden: Bool
-    let canEdit: Bool
-    let change: (AgentPolicy) -> Void
-
-    func toggle(_ title: String, _ kp: WritableKeyPath<AgentPolicy, Bool>) -> some View {
-        let on = policy[keyPath: kp]
-        return Toggle(title, isOn: Binding(get: { on }, set: { v in var n = policy; n[keyPath: kp] = v; change(n) }))
-            // Turning something ON is widening: owners only.
-            .disabled(!canEdit || (!on && !canWiden))
-    }
+    let canNarrow: Bool
+    let change: (AgentPerms) -> Void
 
     var body: some View {
+        let perms = person.agentPerms ?? AgentPerms()
         VStack(alignment: .leading, spacing: 4) {
-            Text("\(policy.personHandle)'s agents").font(.system(size: 15, weight: .medium))
-            toggle("Post messages", \.mayPost)
-            toggle("Answer on their own when mentioned", \.mayAnswerWhenMentioned)
-            toggle("Post cards", \.mayPostCards)
+            Text("\(person.handle)'s agents").font(.system(size: 15, weight: .medium))
+            ForEach(AgentPerms.keys, id: \.self) { key in
+                let on = perms[key]
+                Toggle(RoomSettings.word(key, words), isOn: Binding(get: { on }, set: { v in var n = perms; n[key] = v; change(n) }))
+                    // Turning something on widens: owners only. Turning it off narrows.
+                    .disabled(on ? !canNarrow : !canWiden)
+            }
         }
-        .accessibilityIdentifier("policy.\(policy.personHandle)")
+        .accessibilityIdentifier("perms.\(person.handle)")
     }
 }
 
-/// Owner only, read only: Gabe watching his own agents talk on the bus.
+/// Your own agents' bus traffic, live and read only (GET /api/bus/traffic):
+/// sessions with a health line, the problems (undelivered, unacked,
+/// expired, missed wake-ups, slow replies), then everything.
 public struct AgentTrafficView: View {
     @Environment(\.palette) var p
     @Environment(\.dismiss) var dismiss
@@ -250,24 +252,25 @@ public struct AgentTrafficView: View {
 
     public init(store: VicheStore) { self.store = store }
 
-    var events: [TrafficEvent] { (page?.events ?? []).filter { !problemsOnly || $0.status.isProblem } }
-
     public var body: some View {
         List {
             if let error { Text(error).foregroundStyle(p.bad).listRowBackground(Color.clear) }
             Section {
-                ForEach(page?.sessions ?? []) { s in HealthRow(health: s) }
+                ForEach(page?.sessions ?? []) { s in HealthRow(health: s, level: s.level(issues: page?.issues ?? [])) }
             } header: { MonoLabel("Sessions") }
+            Section {
+                ForEach(page?.issues ?? []) { i in IssueRow(issue: i) }
+                if page != nil && (page?.issues.isEmpty ?? true) { Text("No problems.").foregroundStyle(p.secondary) }
+            } header: { MonoLabel("Problems") }
             Section {
                 Picker("Show", selection: $problemsOnly) {
                     Text("Everything").tag(false)
-                    Text("Problems").tag(true)
+                    Text("Expired only").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
-                ForEach(events) { e in TrafficRow(event: e) }
-                if events.isEmpty && page != nil { Text("Nothing to show.").foregroundStyle(p.secondary) }
-            } header: { MonoLabel("Live") }
+                ForEach((page?.events ?? []).filter { !problemsOnly || $0.type == "expired" }) { e in TrafficRow(event: e) }
+            } header: { MonoLabel("Live (last 24 hours)") }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -276,7 +279,7 @@ public struct AgentTrafficView: View {
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .task {
             while !Task.isCancelled {
-                do { page = try await store.service.agentTraffic(cursor: nil); error = nil } catch let e as VicheError { error = e.userMessage } catch {}
+                do { page = try await store.service.agentTraffic(since: "24h"); error = nil } catch let e as VicheError { error = e.userMessage } catch {}
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
@@ -286,14 +289,19 @@ public struct AgentTrafficView: View {
 struct HealthRow: View {
     @Environment(\.palette) var p
     let health: SessionHealth
+    let level: SessionHealth.Level
     var color: Color {
-        switch health.level { case .healthy: return p.ok; case .attention: return p.warn; case .failing: return p.bad; case .idle: return p.tertiary }
+        switch level { case .healthy: return p.ok; case .attention: return p.warn; case .failing: return p.bad; case .idle: return p.tertiary }
     }
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Circle().fill(color).frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
-                Text(health.session).font(.system(size: 15, weight: .medium)).foregroundStyle(p.text)
+                HStack(spacing: 6) {
+                    Text(health.session).font(.system(size: 15, weight: .medium)).foregroundStyle(p.text)
+                    if let n = health.name, n != health.session { Text(n).font(VFont.caption).foregroundStyle(p.secondary) }
+                    if health.waiting { MonoLabel("waiting") }
+                }
                 Text(summary).font(VFont.caption).foregroundStyle(p.secondary)
             }
             Spacer()
@@ -305,10 +313,25 @@ struct HealthRow: View {
     var summary: String {
         var parts = ["\(health.sent) sent", "\(health.received) received"]
         if health.unacked > 0 { parts.append("\(health.unacked) unacked") }
-        if health.undelivered > 0 { parts.append("\(health.undelivered) undelivered") }
         if health.expired > 0 { parts.append("\(health.expired) expired") }
-        if health.failedWakes > 0 { parts.append("\(health.failedWakes) failed wakes") }
+        if let m = health.medianReplyLatencyS { parts.append("replies in ~\(m < 120 ? "\(m)s" : "\(m / 60) min")") }
         return parts.joined(separator: " · ")
+    }
+}
+
+struct IssueRow: View {
+    @Environment(\.palette) var p
+    let issue: TrafficIssue
+    var bad: Bool { issue.kind == "expired" || issue.kind == "wake_missed" }
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(issue.kind.replacingOccurrences(of: "_", with: " ").uppercased()).font(VFont.label)
+                .padding(.horizontal, 4).padding(.vertical, 1)
+                .foregroundStyle(bad ? p.bad : p.warn)
+                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(bad ? p.bad : p.warn, lineWidth: 1))
+            Text(issue.note).font(VFont.meta).foregroundStyle(p.text).lineLimit(3)
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -316,23 +339,18 @@ struct TrafficRow: View {
     @Environment(\.palette) var p
     let event: TrafficEvent
     var icon: String {
-        switch event.kind { case .send: return "arrow.up.right"; case .receive: return "arrow.down.left"; case .ack: return "checkmark"; case .wake: return "bell" }
+        switch event.type { case "sent": return "arrow.up.right"; case "delivered": return "arrow.down.left"; case "acked": return "checkmark"; case "wake": return "bell"; default: return "clock.badge.xmark" }
     }
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: icon).font(.system(size: 12)).foregroundStyle(p.tertiary).frame(width: 16)
+            Image(systemName: icon).font(.system(size: 12)).foregroundStyle(event.type == "expired" ? p.bad : p.tertiary).frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(event.session).font(.system(size: 14, weight: .medium)).foregroundStyle(p.text)
-                    if let peer = event.peer { Text("→ \(peer)").font(VFont.caption).foregroundStyle(p.secondary) }
-                    if event.status.isProblem {
-                        Text(event.status.rawValue.uppercased()).font(VFont.label)
-                            .padding(.horizontal, 4).padding(.vertical, 1)
-                            .foregroundStyle(event.status == .failed ? p.bad : p.warn)
-                            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(event.status == .failed ? p.bad : p.warn, lineWidth: 1))
-                    }
+                    Text(event.type).font(VFont.label).foregroundStyle(p.tertiary)
+                    Text(event.from ?? event.session ?? "").font(.system(size: 14, weight: .medium)).foregroundStyle(p.text)
+                    if let to = event.to { Text("→ \(to)").font(VFont.caption).foregroundStyle(p.secondary) }
                 }
-                Text(event.headline).font(VFont.meta).foregroundStyle(p.secondary).lineLimit(2)
+                if let h = event.headline { Text(h).font(VFont.meta).foregroundStyle(p.secondary).lineLimit(2) }
             }
             Spacer()
             Text(event.at.formatted(date: .omitted, time: .shortened)).font(VFont.caption).foregroundStyle(p.tertiary)

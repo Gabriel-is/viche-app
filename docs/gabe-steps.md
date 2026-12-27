@@ -69,7 +69,7 @@ viche
 
 ## 7. Push secrets and the webhook (server)
 
-These are in cloud-mcp PR https://github.com/Gabriel-is/cloud-mcp/pull/87 (body, "Gabe's steps"). Do them after migrations 032, 033 (web worker) and 034 are applied:
+These are in cloud-mcp PR https://github.com/Gabriel-is/cloud-mcp/pull/87 (body, "Gabe's steps"). Do them after migrations 032, 033 and 034 (the web app's) and 035 (push) are applied, in that order:
 https://supabase.com/dashboard/project/ouvjmcueerqpbofqfhlh/sql
 
 Mini, zsh, in `~/code/cloud-mcp` (replace `<KEY_ID>` and `<TEAM_ID>`):

@@ -53,8 +53,8 @@ final class SafeTextTests: XCTestCase {
     }
 
     func testDuplicateCardItemIdsAreDropped() throws {
-        let c = try VicheJSON.decoder().decode(Card.self, from: Data(#"{"blocks":[{"type":"buttons","id":"b","items":[{"id":"x","label":"A"},{"id":"x","label":"B"}]}]}"#.utf8))
-        if case .buttons(_, let items) = c.blocks[0] { XCTAssertEqual(items.map(\.label), ["A"]) } else { XCTFail() }
+        let c = try VicheJSON.decoder().decode(Card.self, from: Data(#"{"blocks":[{"type":"actions","items":[{"id":"x","label":"A"},{"id":"x","label":"B"}]}]}"#.utf8))
+        if case .actions(let items) = c.blocks[0] { XCTAssertEqual(items.map(\.label), ["A"]) } else { XCTFail() }
     }
 
     func testNoImagesAndNoHTML() {
@@ -80,48 +80,74 @@ final class SafeTextTests: XCTestCase {
 }
 
 final class CardTests: XCTestCase {
-    func testDecodesKnownBlocksAndSurvivesUnknownOnes() throws {
-        let json = """
-        {"v":1,"title":"Night build","revision":4,"blocks":[
-          {"type":"status","label":"Morph","value":"Green","tone":"ok"},
-          {"type":"progress","label":"Viche","value":7.5},
-          {"type":"hologram","x":1},
-          {"type":"poll","id":"p","question":"Q","options":[{"id":"a","label":"A","votes":2}],"mine":"a"},
-          {"type":"table","columns":["a","b","c","d","e","f","g","h"],"rows":[["1","2"]]},
-          {"type":"checklist","id":"c","items":[{"id":"1","label":"x","done":true}]},
-          {"type":"buttons","id":"b","items":[{"id":"ship","label":"Ship","style":"primary"}]},
-          {"type":"text","text":"<img src=x onerror=alert(1)>"}
+    func card(_ json: String) throws -> Card { try VicheJSON.decoder().decode(Card.self, from: Data(json.utf8)) }
+
+    func testTheContractsExampleCard() throws {
+        let c = try card("""
+        { "v": 1, "title": "Deploy board", "blocks": [
+          { "type": "status", "items": [{ "label": "cloud-mcp CI", "state": "busy", "note": "runner queued" }, { "label": "my2b.ai", "state": "ok" }] },
+          { "type": "progress", "label": "Migrations pasted", "value": 1, "max": 3 },
+          { "type": "actions", "items": [{ "id": "retry", "label": "Retry CI", "style": "primary" }, { "id": "stop", "label": "Stop", "style": "danger" }] } ] }
+        """)
+        XCTAssertEqual(c.title, "Deploy board")
+        guard case .status(let items) = c.blocks[0] else { return XCTFail() }
+        XCTAssertEqual(items[0].state, .busy)
+        XCTAssertEqual(items[0].note, "runner queued")
+        guard case .progress(_, let v, let m) = c.blocks[1] else { return XCTFail() }
+        XCTAssertEqual(v, 1); XCTAssertEqual(m, 3)
+        guard case .actions(let buttons) = c.blocks[2] else { return XCTFail() }
+        XCTAssertEqual(buttons.map(\.id), ["retry", "stop"])
+    }
+
+    func testEveryBlockType() throws {
+        let c = try card("""
+        {"v":1,"blocks":[
+          {"type":"text","text":"<img src=x onerror=alert(1)> **hi**","style":"muted"},
+          {"type":"fields","items":[{"label":"When","value":"7 PM"}]},
+          {"type":"checklist","id":"todo","interactive":true,"items":[{"id":"a","label":"x","done":true}]},
+          {"type":"table","columns":["a","b"],"rows":[["1","2","extra"]]},
+          {"type":"poll","id":"p","question":"Q","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"tallies":{"a":2,"b":-5},"multi":true},
+          {"type":"divider"},
+          {"type":"hologram"},
+          null,
+          {"type":"progress","label":"x","value":500}
         ]}
-        """
-        let c = try VicheJSON.decoder().decode(Card.self, from: Data(json.utf8))
-        XCTAssertEqual(c.revision, 4)
-        XCTAssertEqual(c.blocks.count, 8)
-        if case .progress(_, let v, _) = c.blocks[1] { XCTAssertEqual(v, 1, "clamped to 0...1") } else { XCTFail() }
-        if case .unsupported(let t) = c.blocks[2] { XCTAssertEqual(t, "hologram") } else { XCTFail() }
-        if case .table(let cols, _) = c.blocks[4] { XCTAssertEqual(cols.count, Card.maxTableColumns) } else { XCTFail() }
-        if case .text(let t, _) = c.blocks[7] { XCTAssertTrue(t.contains("<img"), "kept as plain text") } else { XCTFail() }
+        """)
+        XCTAssertEqual(c.blocks.count, 9, "unknown and null blocks become one quiet line each; the rest still show")
+        if case .text(let t, let style) = c.blocks[0] { XCTAssertTrue(t.contains("<img"), "plain text"); XCTAssertEqual(style, "muted") } else { XCTFail() }
+        if case .checklist(_, _, let i) = c.blocks[2] { XCTAssertTrue(i) } else { XCTFail() }
+        if case .table(_, let rows) = c.blocks[3] { XCTAssertEqual(rows[0], ["1", "2"], "rows are as long as the columns") } else { XCTFail() }
+        if case .poll(_, _, _, let multi, let t, _) = c.blocks[4] { XCTAssertTrue(multi); XCTAssertEqual(t["b"], 0, "no negative tallies") } else { XCTFail() }
+        if case .unsupported = c.blocks[6] {} else { XCTFail() }
+        if case .unsupported = c.blocks[7] {} else { XCTFail("null is stepped over") }
+        if case .progress(_, let v, let m) = c.blocks[8] { XCTAssertEqual(v, 100); XCTAssertEqual(m, 100, "value clamps to max") } else { XCTFail() }
     }
 
-    func testBlockLimit() throws {
+    func testBlockLimitAndRedactedCard() throws {
         let blocks = Array(repeating: #"{"type":"divider"}"#, count: 100).joined(separator: ",")
-        let c = try VicheJSON.decoder().decode(Card.self, from: Data(#"{"blocks":[\#(blocks)]}"#.utf8))
-        XCTAssertEqual(c.blocks.count, Card.maxBlocks)
+        XCTAssertEqual(try card(#"{"blocks":[\#(blocks)]}"#).blocks.count, Card.maxBlocks)
+        XCTAssertTrue(try card(#"{"v":1,"blocks":[]}"#).isEmpty)
     }
 
-    func testNaNProgress() throws {
-        // JSON can't carry NaN, but a huge negative still clamps.
-        let c = try VicheJSON.decoder().decode(Card.self, from: Data(#"{"blocks":[{"type":"progress","label":"x","value":-9}]}"#.utf8))
-        if case .progress(_, let v, _) = c.blocks[0] { XCTAssertEqual(v, 0) } else { XCTFail() }
+    func testTapsMatchTheContract() {
+        XCTAssertEqual(CardAction.button("retry"), CardAction(actionId: "retry", value: nil))
+        XCTAssertEqual(CardAction.vote(poll: "movie", option: "walle"), CardAction(actionId: "movie", value: "walle"))
+        XCTAssertEqual(CardAction.tick(checklist: "todo", item: "push", done: true), CardAction(actionId: "todo:push", value: "done"))
+        let json = String(data: try! VicheJSON.encoder().encode(CardAction.vote(poll: "p", option: "a")), encoding: .utf8)!
+        XCTAssertTrue(json.contains("\"action_id\":\"p\""))
     }
 
-    func testPolicyWidening() {
-        let narrow = AgentPolicy(personHandle: "gideon", mayPost: true, mayAnswerWhenMentioned: false, mayPostCards: false)
-        XCTAssertTrue(narrow.isWidened(by: AgentPolicy(personHandle: "gideon", mayPost: true, mayAnswerWhenMentioned: true, mayPostCards: false)))
-        XCTAssertFalse(narrow.isWidened(by: AgentPolicy(personHandle: "gideon", mayPost: false, mayAnswerWhenMentioned: false, mayPostCards: false)))
+    func testPermsWidening() {
+        let base = AgentPerms()
+        XCTAssertFalse(base["answer_on_mention"], "off by default")
+        var wider = base; wider["answer_on_mention"] = true
+        XCTAssertTrue(base.isWidened(by: wider))
+        var narrower = base; narrower["post"] = false
+        XCTAssertFalse(base.isWidened(by: narrower))
     }
 
     func testAuditSentences() {
-        XCTAssertEqual(AuditEntry(id: "1", at: Date(), actor: "gabe", action: "revoke", target: "gideon").sentence, "gabe removed gideon")
-        XCTAssertEqual(AuditEntry(id: "1", at: Date(), actor: "gideon", action: "join").sentence, "gideon joined")
+        XCTAssertEqual(AuditEntry(at: Date(), action: "revoke", by: "gabe", target: "gideon").sentence, "gabe removed gideon")
+        XCTAssertEqual(AuditEntry(at: Date(), action: "join", by: "gideon").sentence, "gideon joined")
     }
 }

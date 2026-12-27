@@ -35,7 +35,7 @@ public struct RootView: View {
                 selection = id
                 if let t = thread { threadRoot = ThreadRef(room: id, root: t) }
             case .traffic:
-                if store.profile?.isOwner == true { showTraffic = true }
+                if store.profile?.hasAgentTraffic == true { showTraffic = true }
             }
             store.deepLink = nil
         }

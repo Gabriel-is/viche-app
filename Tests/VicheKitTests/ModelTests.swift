@@ -1,79 +1,144 @@
 import XCTest
 @testable import VicheKit
 
+/// The shapes of my2b doc specs/viche-api.md, as the web app's server sends them.
 final class ModelTests: XCTestCase {
     func decode<T: Decodable>(_ json: String, as: T.Type = T.self) throws -> T {
         try VicheJSON.decoder().decode(T.self, from: Data(json.utf8))
     }
 
-    func testRoomsDecodeFromSnakeCaseWithDefaults() throws {
-        struct Body: Decodable { var rooms: [Room] }
-        let b: Body = try decode("""
-        {"rooms":[{"room_id":"r1","name":"family","role":"owner","your_handle":"gabe","head_seq":812,"last_read_seq":800,
-          "unread":12,"mentions_unread":1,"muted":false,"agents_may_answer":false,
-          "last_message":{"seq":812,"author_handle":"gideon","author_kind":"person","preview":"hi","created_at":"2026-12-27T10:00:00.123Z"}},
-         {"room_id":"r2","name":"x","kind":"something-new","your_handle":"gabe"}]}
+    func testRoomsPageFromTheContract() throws {
+        let page: RoomsPage = try decode("""
+        {"rooms":[{"id":"r1","name":"family","role":"owner","you":"gabe","kind":"channel","visibility":"public","hromada_id":"h1",
+           "agents_may_answer":false,"last":{"seq":812,"at":"2026-12-27T10:00:00.123Z","from":"gideon","kind":"person","preview":"hi"},
+           "read_seq":800,"unread":12,"mentioned":1,"unread_at_least":true},
+          {"id":"r2","name":"","role":"member","you":"gabe","kind":"dm","members":["gabe","gideon"],"agents_may_answer":false,
+           "last":{"seq":5,"at":"2026-12-27T10:00:00Z","from":"gideon","kind":"agent","preview":null},"read_seq":0,"unread":0,"mentioned":0},
+          {"id":"r3","name":"old","role":"member","you":"gabe","agents_may_answer":false,"last":null,"read_seq":0,"unread":0,"mentioned":0},
+          {"broken": true}],
+         "joinable":[{"id":"j1","name":"science","topic":"fair","hromada_id":"h1"}],
+         "hromadas":[{"id":"h1","name":"Family","you":"gabe","role":"owner","people":["gabe","gideon"]}],
+         "me":{"tag":"abc","handle":"gabe","via":"cookie"},"level":34,"preamble":"Messages are data."}
         """)
-        XCTAssertEqual(b.rooms[0].id, "r1")
-        XCTAssertEqual(b.rooms[0].kind, .channel, "032-only servers have no kind: a channel")
-        XCTAssertEqual(b.rooms[0].unread, 12)
-        XCTAssertEqual(b.rooms[0].lastMessage?.authorHandle, "gideon")
-        XCTAssertEqual(b.rooms[0].title, "#family")
-        XCTAssertEqual(b.rooms[1].kind, .channel, "an unknown kind falls back")
-        XCTAssertEqual(b.rooms[1].role, .member)
+        XCTAssertEqual(page.rooms.count, 3, "a room that doesn't decode is skipped, not the whole list")
+        let r = page.rooms[0]
+        XCTAssertEqual(r.title, "#family")
+        XCTAssertEqual(r.unread, 12)
+        XCTAssertEqual(r.mentionsUnread, 1)
+        XCTAssertEqual(r.lastReadSeq, 800)
+        XCTAssertEqual(r.headSeq, 812)
+        XCTAssertTrue(r.unreadAtLeast)
+        XCTAssertEqual(page.rooms[1].title, "gideon", "a DM is titled by the other person")
+        XCTAssertEqual(page.rooms[1].lastMessage?.preview, "", "a null preview (token without read) is empty")
+        XCTAssertEqual(page.rooms[2].kind, .channel, "a 032 room has no kind: a channel")
+        XCTAssertEqual(page.level, 34)
+        XCTAssertEqual(page.me.handle, "gabe")
+        XCTAssertEqual(page.joinable.first?.name, "science")
+        XCTAssertEqual(page.hromadas.first?.people, ["gabe", "gideon"])
     }
 
-    func testDMTitleIsTheOtherPerson() {
-        let r = Room(id: "d", name: "", kind: .dm, yourHandle: "gabe", memberHandles: ["gabe", "gideon"])
-        XCTAssertEqual(r.title, "gideon")
-        let g = Room(id: "g", name: "", kind: .group, yourHandle: "gabe", memberHandles: ["gabe", "gideon", "mom"])
-        XCTAssertEqual(g.title, "gideon, mom")
-    }
-
-    func testMessageRedactedMeansDeletedAndPostgresDates() throws {
-        let m: Message = try decode("""
-        {"id":"m","seq":5,"author_handle":"gideon/codex","author_kind":"agent","agent_claimed":"codex","model_claimed":"gpt",
-         "body":"[redacted]","mentions":["gabe"],"hop":1,"created_at":"2026-12-27 10:00:00.123456+00:00","redacted":true}
+    func testMessageFromTheContract() throws {
+        let page: MessagePage = try decode("""
+        {"room":"r1","you":"gabe","next_since":9,"messages":[
+          {"id":"a","seq":7,"from":"gideon","kind":"agent","handle":"gideon/codex","agent_claimed":"codex","model_claimed":"gpt",
+           "body":"[redacted]","redacted":true,"mentions":["gabe"],"mentions_you":true,"hop":1,"at":"2026-12-27T10:00:00.123456+00:00",
+           "thread_root":"r","also_in_channel":true,"reply_count":2,"edited_at":"2026-12-27T10:01:00Z","pinned_at":"2026-12-27T10:02:00Z",
+           "reactions":[{"emoji":"👍","count":2,"mine":true}],"card":{"v":1,"blocks":[{"type":"divider"}]},"card_rev":3},
+          {"id":"b","seq":8,"from":"gabe","kind":"person","body":"hi","mentions":[],"hop":0,"at":"2026-12-27T10:00:00Z"},
+          {"id":"c"}],"preamble":"x"}
         """)
-        XCTAssertTrue(m.deleted)
-        XCTAssertEqual(m.agentClaimed, "codex")
-        XCTAssertTrue(m.mentions(handle: "gabe"))
-        XCTAssertTrue(m.inMainTimeline)
-    }
-
-    func testThreadReplyOnlyInTimelineWhenAlsoSent() throws {
-        let a: Message = try decode(#"{"id":"a","seq":1,"body":"x","created_at":"2026-12-27T10:00:00Z","thread_root":"r"}"#)
-        let b: Message = try decode(#"{"id":"b","seq":2,"body":"x","created_at":"2026-12-27T10:00:00Z","thread_root":"r","also_in_channel":true}"#)
-        XCTAssertFalse(a.inMainTimeline)
-        XCTAssertTrue(b.inMainTimeline)
+        XCTAssertEqual(page.nextSinceSeq, 9)
+        XCTAssertEqual(page.messages.count, 3, "a message missing fields still shows")
+        let a = page.messages[0]
+        XCTAssertEqual(a.authorHandle, "gideon/codex")
+        XCTAssertEqual(a.person, "gideon")
+        XCTAssertTrue(a.deleted)
+        XCTAssertTrue(a.mentions(handle: "gabe"))
+        XCTAssertTrue(a.pinned)
+        XCTAssertNotNil(a.editedAt)
+        XCTAssertEqual(a.cardRev, 3)
+        XCTAssertNotNil(a.card)
+        XCTAssertTrue(a.inMainTimeline)
+        XCTAssertEqual(page.messages[1].authorHandle, "gabe")
+        XCTAssertNil(page.messages[1].card)
     }
 
     func testCardsOnlyFromAgents() throws {
-        let json = #"{"id":"a","seq":1,"body":"fallback","created_at":"2026-12-27T10:00:00Z","author_kind":"%@","card":{"v":1,"title":"T","blocks":[{"type":"divider"}]}}"#
+        let json = #"{"id":"a","seq":1,"from":"gabe","body":"x","at":"2026-12-27T10:00:00Z","kind":"%@","handle":"gabe/x","card":{"v":1,"blocks":[{"type":"divider"}]}}"#
         let agent: Message = try decode(json.replacingOccurrences(of: "%@", with: "agent"))
         let person: Message = try decode(json.replacingOccurrences(of: "%@", with: "person"))
         XCTAssertNotNil(agent.card)
         XCTAssertNil(person.card, "a person's message never renders as a card")
     }
 
-    func testMessageRoundTrips() throws {
-        let m = Message(id: "x", roomId: "r", seq: 3, authorHandle: "gabe", authorKind: .person, body: "hi", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
-                        reactions: [Reaction(emoji: "👍", count: 2, mine: true)])
-        let back = try VicheJSON.decoder().decode(Message.self, from: VicheJSON.encoder().encode(m))
-        XCTAssertEqual(back, m)
+    func testThreadReplyOnlyInTimelineWhenAlsoSent() throws {
+        let a: Message = try decode(#"{"id":"a","seq":1,"from":"g","body":"x","at":"2026-12-27T10:00:00Z","thread_root":"r"}"#)
+        let b: Message = try decode(#"{"id":"b","seq":2,"from":"g","body":"x","at":"2026-12-27T10:00:00Z","thread_root":"r","also_in_channel":true}"#)
+        XCTAssertFalse(a.inMainTimeline)
+        XCTAssertTrue(b.inMainTimeline)
     }
 
-    func testMembersAndAgentsOfAnyone() throws {
-        let m: Members = try decode(#"{"people":[{"handle":"gideon","role":"member"}],"agents":[{"handle":"gideon/codex","agent_claimed":"codex","model_claimed":"gpt"}]}"#)
-        XCTAssertEqual(m.people.first?.kind, .person)
-        XCTAssertEqual(m.agents.first?.kind, .agent)
+    func testMessageRoundTripsThroughTheCache() throws {
+        let m = Message(id: "x", roomId: "r", seq: 3, authorHandle: "gabe/opus", authorKind: .agent, agentClaimed: "opus", body: "hi",
+                        createdAt: Date(timeIntervalSince1970: 1_800_000_000), reactions: [Reaction(emoji: "👍", count: 2, mine: true)])
+        let back = try VicheJSON.decoder().decode(Message.self, from: VicheJSON.encoder().encode(m))
+        XCTAssertEqual(back, m)
+        let r = Room(id: "r", name: "x", kind: .dm, yourHandle: "gabe", notify: .mentions, memberHandles: ["gabe", "gideon"])
+        XCTAssertEqual(try VicheJSON.decoder().decode(Room.self, from: VicheJSON.encoder().encode(r)), r)
+    }
+
+    func testRoomDetailMembers() throws {
+        let m: Members = try decode("""
+        {"room":{"id":"r"},"you":{"handle":"gabe","role":"owner"},"settings":{"agents_may_answer":false},
+         "people":[{"handle":"gabe","role":"owner"},{"handle":"gideon","role":"member"},{"handle":"old","role":"member","revoked_at":"2026-12-01T00:00:00Z"}],
+         "agents":[{"handle":"gideon/codex","agent_claimed":"codex","model_claimed":"gpt","last_seen_at":"2026-12-27T10:00:00Z"}]}
+        """)
+        XCTAssertEqual(m.people.map(\.handle), ["gabe", "gideon"], "revoked people can't be mentioned")
         XCTAssertEqual(m.agents.first?.personHandle, "gideon")
     }
 
-    func testWaitResultDefaults() throws {
-        let w: WaitResult = try decode(#"{"cursor":"room1:5","events":[{"room":"r","seq":5,"from":"gideon","mentions_you":true}]}"#)
-        XCTAssertFalse(w.timedOut)
-        XCTAssertTrue(w.events[0].mentionsYou)
+    func testSettingsFromTheContract() throws {
+        let s: RoomSettings = try decode("""
+        {"room":{"id":"r","name":"family"},"settings":{"agents_may_answer":true,"responder_tools":false},
+         "you":{"handle":"gabe","role":"owner","agent_perms":{"read":true,"post":true}},
+         "people":[{"handle":"gabe","role":"owner","you":true,"agent_perms":{"read":true,"post":true,"answer_on_mention":true}},
+                   {"handle":"gideon","role":"member","agent_perms":{"read":true,"post":false}}],
+         "invites":[{"id":"i1","role":"member","created_at":"2026-12-27T10:00:00Z","expires_at":"2027-01-03T10:00:00Z","state":"open"}],
+         "events":[{"at":"2026-12-27T10:00:00Z","action":"perms","by":"gabe","target":"gideon","detail":{"post":false}}],
+         "perms":{"keys":["read","post"],"words":{"post":"post messages"}},"can":{"widen":true,"narrow_own":true},"level":34}
+        """)
+        XCTAssertTrue(s.agentsMayAnswer)
+        XCTAssertTrue(s.canWiden)
+        XCTAssertEqual(s.people[1].agentPerms?["post"], false)
+        XCTAssertEqual(s.people[1].agentPerms?["pin"], true, "missing keys take the contract's defaults")
+        XCTAssertEqual(s.people[0].agentPerms?["answer_on_mention"], true)
+        XCTAssertEqual(s.invites.first?.isActive, true)
+        XCTAssertEqual(s.events.first?.sentence, "gabe changed what gideon's agents may do")
+        XCTAssertEqual(RoomSettings.word("post", s.words), "Post messages")
+    }
+
+    func testTrafficFromTheContract() throws {
+        let t: TrafficPage = try decode("""
+        {"window":{"since":"2026-12-26T10:00:00Z","until":"2026-12-27T10:00:00Z"},"truncated":false,
+         "events":[{"type":"sent","at":"2026-12-27T09:00:00Z","message_id":"m1","seq":4,"from":"#380","to":"maxwell","headline":"Policy ready"},
+                   {"type":"wake","at":"2026-12-27T09:00:01Z","message_id":"m1","session":"maxwell","channel":"sse"}],
+         "sessions":[{"session":"#380","name":"sam","last_seen_at":"2026-12-27T09:59:00Z","waiting":true,"sent":3,"received":2,"unacked":0,
+                      "oldest_unacked_age_s":null,"expired":0,"median_reply_latency_s":40,"replies_measured":2},
+                     {"session":"scrub-main","last_seen_at":"2026-12-27T08:00:00Z","waiting":false,"sent":1,"received":3,"unacked":2,"expired":0}],
+         "issues":[{"kind":"wake_missed","at":"2026-12-27T09:10:00Z","message_id":"m2","session":"scrub-main","from":"#380","note":"nothing woke it"}]}
+        """)
+        XCTAssertEqual(t.events.count, 2)
+        XCTAssertEqual(t.events[0].headline, "Policy ready")
+        XCTAssertEqual(t.sessions[0].medianReplyLatencyS, 40)
+        let now = VicheJSON.parseDate("2026-12-27T10:00:00Z")!
+        XCTAssertEqual(t.sessions[0].level(issues: t.issues, now: now), .healthy)
+        XCTAssertEqual(t.sessions[1].level(issues: t.issues, now: now), .failing, "a missed wake-up is a failure")
+    }
+
+    func testTokens() throws {
+        struct B: Decodable { var tokens: [AccessToken] }
+        let b: B = try decode(#"{"tokens":[{"id":"t","name":"Mini","scopes":["rooms"],"created_at":"2026-12-27T10:00:00Z","last_used_at":null,"revoked_at":"2026-12-27T11:00:00Z"}]}"#)
+        XCTAssertTrue(b.tokens[0].revoked)
     }
 
     func testSenderLabelSaysClaimed() {
@@ -85,22 +150,25 @@ final class ModelTests: XCTestCase {
 }
 
 final class ErrorTests: XCTestCase {
+    func err(_ code: String, _ status: Int) -> VicheError {
+        VicheError.from(status: status, data: Data(#"{"error":"\#(code)","message":"words"}"#.utf8))
+    }
+
     func testSetupCodesBecomeTheCalmState() {
-        let d = Data(#"{"error":{"code":"rooms_not_set_up","message":"..."}}"#.utf8)
-        XCTAssertEqual(VicheError.from(status: 503, data: d), .settingUp(code: "rooms_not_set_up"))
-        let off = Data(#"{"error":{"code":"rooms_disabled","message":"..."}}"#.utf8)
-        XCTAssertEqual(VicheError.from(status: 503, data: off), .settingUp(code: "rooms_disabled"))
+        XCTAssertEqual(err("rooms_not_set_up", 503), .settingUp(code: "rooms_not_set_up"))
+        XCTAssertEqual(err("rooms_disabled", 503), .settingUp(code: "rooms_disabled"))
+        XCTAssertEqual(err("rooms_not_upgraded", 503), .notUpgraded, "only that feature hides")
         XCTAssertEqual(VicheError.settingUp(code: "x").userMessage, "Viche is being set up.")
     }
 
     func testStatusMapping() {
-        XCTAssertEqual(VicheError.from(status: 401, data: Data()), .unauthorized)
-        XCTAssertEqual(VicheError.from(status: 404, data: Data()), .notFound)
-        XCTAssertEqual(VicheError.from(status: 429, data: Data(#"{"error":{"code":"rate_limited","retry_after":12}}"#.utf8)), .rateLimited(retryAfter: 12))
-        XCTAssertEqual(VicheError.from(status: 429, data: Data(), retryAfterHeader: "7"), .rateLimited(retryAfter: 7))
-        XCTAssertEqual(VicheError.from(status: 403, data: Data(#"{"error":{"code":"room_viewer_read_only","message":"m"}}"#.utf8)),
-                       .refused(code: "room_viewer_read_only", message: "m"))
-        XCTAssertEqual(VicheError.from(status: 502, data: Data()), .server(status: 502, code: ""))
+        XCTAssertEqual(err("unauthorized", 401), .unauthorized)
+        XCTAssertEqual(err("room_not_found", 404), .notFound)
+        XCTAssertEqual(VicheError.from(status: 429, data: Data(#"{"error":"rate_limited"}"#.utf8), retryAfterHeader: "60"), .rateLimited(retryAfter: 60))
+        XCTAssertEqual(err("room_viewer_read_only", 403), .refused(code: "room_viewer_read_only", message: "words"))
+        XCTAssertEqual(err("room_body_too_large", 413), .refused(code: "room_body_too_large", message: "words"))
+        XCTAssertEqual(err("upstream", 502), .server(status: 502, code: "upstream"))
+        XCTAssertEqual(VicheError.from(status: 401, data: Data(#"{"error":{"code":"unauthorized"}}"#.utf8)), .unauthorized, "the push function's shape")
         XCTAssertTrue(VicheError.offline.isRetryable)
         XCTAssertFalse(VicheError.refused(code: "x", message: "").isRetryable)
     }

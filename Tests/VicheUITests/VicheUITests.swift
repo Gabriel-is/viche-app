@@ -92,7 +92,10 @@ final class VicheUITests: XCTestCase {
         openFamily(app)
         app.buttons["room.info"].tap()
         XCTAssertTrue(app.switches["room.agentsMayAnswer"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.switches["room.mute"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["room.notify"].firstMatch.exists, "notification level picker")
+        let perms = app.descendants(matching: .any)["perms.gideon"].firstMatch
+        for _ in 0..<4 where !perms.exists { app.swipeUp() }
+        XCTAssertTrue(perms.waitForExistence(timeout: 5), "agent permissions")
         shot(app, "room-settings")
     }
 
@@ -101,7 +104,7 @@ final class VicheUITests: XCTestCase {
         let b = app.buttons["open.traffic"]
         XCTAssertTrue(b.waitForExistence(timeout: 10))
         b.tap()
-        XCTAssertTrue(app.staticTexts["Wake-up failed: listener not running"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["scrub-main was waiting, but nothing woke it for this message (40s)."].waitForExistence(timeout: 5))
         shot(app, "agent-traffic")
     }
 

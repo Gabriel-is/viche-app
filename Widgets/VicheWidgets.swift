@@ -28,8 +28,8 @@ enum SnapshotSource {
             .init(id: "c", title: "#builds", kind: .channel, unread: 1, mentions: 0, muted: false, lastAuthor: "gabe/sam", lastAuthorKind: .agent,
                   lastPreview: "Night build status", lastAt: now.addingTimeInterval(-3600), headSeq: 14),
         ], pinnedCards: [.init(roomId: "c", roomTitle: "#builds", messageId: "m", author: "gabe/sam", card: Card(title: "Night build", blocks: [
-            .status(label: "Morph", value: "Green", tone: .ok), .status(label: "Scrub", value: "2 failing", tone: .warn),
-            .progress(label: "Viche app", value: 0.7, caption: nil),
+            .status([CardStatusItem(label: "Morph", state: .ok), CardStatusItem(label: "Scrub", state: .warn, note: "2 failing")]),
+            .progress(label: "Viche app", value: 7, max: 10),
         ]))])
     }
 }

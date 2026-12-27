@@ -44,6 +44,22 @@ public struct RoomListView: View {
                         }
                     } header: { MonoLabel(title) }
                 }
+                if !store.joinable.isEmpty {
+                    Section {
+                        ForEach(store.joinable.filter { j in !store.rooms.contains { $0.id == j.id } }) { j in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("#" + j.name).font(.system(size: 16)).foregroundStyle(p.text)
+                                    if let t = j.topic { Text(t).font(VFont.meta).foregroundStyle(p.secondary).lineLimit(1) }
+                                }
+                                Spacer()
+                                Button("Join") { Task { if let r = await store.join(j) { selection = r.id } } }
+                                    .buttonStyle(.bordered)
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+                    } header: { MonoLabel("Channels you can join") }
+                }
             }
         }
         .listStyle(.plain)
@@ -61,7 +77,7 @@ public struct RoomListView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { showNew = true } label: { Label("New conversation", systemImage: "square.and.pencil") }
                     .accessibilityIdentifier("new.conversation")
-                if store.profile?.isOwner == true {
+                if store.profile?.hasAgentTraffic == true {
                     Button { showTraffic = true } label: { Label("Agent traffic", systemImage: "point.3.connected.trianglepath.dotted") }
                         .accessibilityIdentifier("open.traffic")
                 }
@@ -162,7 +178,7 @@ struct NewConversationView: View {
     @State var name = ""
     @State var picked: Set<String> = []
 
-    var people: [Participant] { store.directory.filter { $0.kind == .person && $0.handle != store.profile?.handle } }
+    var people: [String] { store.people }
 
     var body: some View {
         NavigationStack {
@@ -177,14 +193,14 @@ struct NewConversationView: View {
                     TextField(kind == .channel ? "Channel name" : "Group name (optional)", text: $name)
                 }
                 Section("People") {
-                    ForEach(people) { person in
+                    ForEach(people, id: \.self) { handle in
                         Button {
-                            if kind == .dm { picked = [person.handle] } else if picked.contains(person.handle) { picked.remove(person.handle) } else { picked.insert(person.handle) }
+                            if kind == .dm { picked = [handle] } else if picked.contains(handle) { picked.remove(handle) } else { picked.insert(handle) }
                         } label: {
                             HStack {
-                                Text(person.handle).foregroundStyle(p.text)
+                                Text(handle).foregroundStyle(p.text)
                                 Spacer()
-                                if picked.contains(person.handle) { Image(systemName: "checkmark").foregroundStyle(p.accentText) }
+                                if picked.contains(handle) { Image(systemName: "checkmark").foregroundStyle(p.accentText) }
                             }
                         }
                     }
@@ -204,10 +220,9 @@ struct NewConversationView: View {
                             dismiss()
                         }
                     }
-                    .disabled(picked.isEmpty || (kind == .channel && name.trimmingCharacters(in: .whitespaces).isEmpty))
+                    .disabled((kind != .channel && picked.isEmpty) || (kind == .channel && name.trimmingCharacters(in: .whitespaces).isEmpty))
                 }
             }
-            .task { if store.directory.isEmpty { await store.loadDirectory() } }
         }
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 420)

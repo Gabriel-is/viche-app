@@ -28,10 +28,11 @@ public enum VicheJSON {
         if let d = f.date(from: s) { return d }
         f.formatOptions = [.withInternetDateTime]
         if let d = f.date(from: s) { return d }
-        // Postgres "2026-12-27 10:00:00.123+00"
+        // Postgres: "2026-12-27T10:00:00.123456+00:00" or "2026-12-27 10:00:00.123+00"
         let p = DateFormatter()
         p.locale = Locale(identifier: "en_US_POSIX")
-        for fmt in ["yyyy-MM-dd HH:mm:ss.SSSSSSXXXXX", "yyyy-MM-dd HH:mm:ss.SSSXXXXX", "yyyy-MM-dd HH:mm:ssXXXXX", "yyyy-MM-dd HH:mm:ss.SSSSSSx", "yyyy-MM-dd HH:mm:ssx"] {
+        for fmt in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXXXX", "yyyy-MM-dd HH:mm:ss.SSSSSSXXXXX", "yyyy-MM-dd HH:mm:ss.SSSXXXXX",
+                    "yyyy-MM-dd HH:mm:ssXXXXX", "yyyy-MM-dd HH:mm:ss.SSSSSSx", "yyyy-MM-dd HH:mm:ssx"] {
             p.dateFormat = fmt
             if let d = p.date(from: s) { return d }
         }
@@ -45,8 +46,15 @@ public enum VicheJSON {
     }
 }
 
-/// The live server: the cloud-mcp `viche` edge function (docs/api.md).
-/// The access token goes in the Authorization header and nowhere else.
+/// The live server: my2b.ai's Viche API (specs/viche-api.md), the same one
+/// the web app uses.
+///
+/// Who speaks: the contract says a browser session posts as the person and
+/// any bearer token posts as an agent. This app is the person, so it sends
+/// the person's login the way the browser does, as the `sb-access-token`
+/// cookie (the same Supabase access token), and every change carries
+/// `Content-Type: application/json` (the CSRF rule). The login comes from
+/// the Keychain, goes in that one header, and is never logged.
 public final class HTTPService: VicheService, @unchecked Sendable {
     let base: URL
     let pushBase: URL
@@ -60,9 +68,10 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     struct Empty: Codable {}
 
     func request<T: Decodable>(_ method: String, _ path: String, query: [String: String?] = [:], body: Encodable? = nil,
-                               base override: URL? = nil, timeout: TimeInterval = 20, as: T.Type = T.self) async throws -> T {
+                               push: Bool = false, timeout: TimeInterval = 20, as: T.Type = T.self) async throws -> T {
+        let root = push ? pushBase : base
         // `path` is already percent-escaped part by part (see path(_:)).
-        var comps = URLComponents(url: override ?? base, resolvingAgainstBaseURL: false)!
+        var comps = URLComponents(url: root, resolvingAgainstBaseURL: false)!
         comps.percentEncodedPath = comps.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")).isEmpty
             ? "/" + path : comps.percentEncodedPath + "/" + path
         let items = query.compactMap { k, v in v.map { URLQueryItem(name: k, value: $0) } }.sorted { $0.name < $1.name }
@@ -73,13 +82,18 @@ public final class HTTPService: VicheService, @unchecked Sendable {
             var req = URLRequest(url: comps.url!)
             req.httpMethod = method
             req.timeoutInterval = timeout
+            req.httpShouldHandleCookies = false
             req.setValue("application/json", forHTTPHeaderField: "Accept")
-            req.setValue(VicheConfig.publishableKey, forHTTPHeaderField: "apikey")
             let token = try await tokens.current(forceRefresh: attempt > 1)
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            if let body {
+            if push {
+                req.setValue(VicheConfig.publishableKey, forHTTPHeaderField: "apikey")
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            } else {
+                req.setValue("sb-access-token=\(token)", forHTTPHeaderField: "Cookie")
+            }
+            if method != "GET" {
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.httpBody = try VicheJSON.encoder().encode(AnyEncodable(body))
+                req.httpBody = try body.map { try VicheJSON.encoder().encode(AnyEncodable($0)) } ?? Data("{}".utf8)
             }
             let data: Data, resp: URLResponse
             do { (data, resp) = try await urlSession.data(for: req) } catch {
@@ -93,9 +107,9 @@ public final class HTTPService: VicheService, @unchecked Sendable {
                 do { return try VicheJSON.decoder().decode(T.self, from: data) } catch { throw VicheError.decoding }
             }
             let err = VicheError.from(status: status, data: data, retryAfterHeader: http?.value(forHTTPHeaderField: "Retry-After"))
-            if err == .unauthorized && attempt == 1 { continue } // refresh the token once
+            if err == .unauthorized && attempt == 1 { continue } // refresh the login once
             // The push function is deployed separately: its 401 must not end the session.
-            if err == .unauthorized && override == pushBase { throw VicheError.server(status: 401, code: "push_unauthorized") }
+            if err == .unauthorized && push { throw VicheError.server(status: 401, code: "push_unauthorized") }
             throw err
         }
     }
@@ -107,39 +121,33 @@ public final class HTTPService: VicheService, @unchecked Sendable {
             .joined(separator: "/")
     }
 
-    struct RoomsBody: Decodable { var rooms: [Room] }
-    struct MessagesBody: Decodable { var messages: [Message] }
-    struct HitsBody: Decodable { var hits: [SearchHit] }
-    struct DirectoryBody: Decodable { var people: [Participant]?; var agents: [Participant]? }
-    struct PolicyBody: Decodable { var policies: [AgentPolicy] }
-    struct InvitesBody: Decodable { var invites: [Invite] }
-    struct TokensBody: Decodable { var tokens: [AccessToken] }
-    struct AuditBody: Decodable { var events: [AuditEntry] }
+    struct MessagesBody: Decodable { var messages: Lossy<Message> }
+    struct HitsBody: Decodable { var hits: Lossy<SearchHit> }
+    struct TokensBody: Decodable { var tokens: Lossy<AccessToken> }
+    struct ReadsBody: Codable { var reads: [String: Int] }
+    struct PushBody: Decodable { var rooms: [String: NotifyLevel]? }
+    struct Created: Decodable { var roomId: String }
 
-    public func me() async throws -> Profile { try await request("GET", "me") }
-
-    public func rooms() async throws -> [Room] {
-        try await request("GET", "rooms", as: RoomsBody.self).rooms
-    }
+    public func rooms() async throws -> RoomsPage { try await request("GET", "rooms") }
 
     public func messages(room: String, sinceSeq: Int?, limit: Int) async throws -> MessagePage {
         var page = try await request("GET", path("rooms", room, "messages"),
-                                     query: ["since_seq": sinceSeq.map(String.init), "limit": String(limit)], as: MessagePage.self)
-        for i in page.messages.indices where page.messages[i].roomId.isEmpty { page.messages[i].roomId = room }
+                                     query: ["since": sinceSeq.map(String.init), "limit": String(min(max(limit, 1), 100))], as: MessagePage.self)
+        for i in page.messages.indices { page.messages[i].roomId = room }
         return page
     }
 
     public func thread(room: String, root: String) async throws -> [Message] {
-        try await request("GET", path("rooms", room, "threads", root), as: MessagesBody.self).messages
-            .map { var m = $0; if m.roomId.isEmpty { m.roomId = room }; return m }
+        try await request("GET", path("rooms", room, "messages"), query: ["thread": root, "limit": "100"], as: MessagesBody.self)
+            .messages.items.map { var m = $0; m.roomId = room; return m }
     }
 
-    struct SendBody: Encodable { var body: String; var clientMsgId: String; var threadRoot: String?; var alsoSendToChannel: Bool? }
+    struct SendBody: Encodable { var body: String; var clientMsgId: String; var threadRoot: String?; var alsoInChannel: Bool? }
 
     public func send(room: String, body: String, clientMsgID: String, threadRoot: String?, alsoToChannel: Bool) async throws -> SendResult {
         try await request("POST", path("rooms", room, "messages"),
                           body: SendBody(body: body, clientMsgId: clientMsgID, threadRoot: threadRoot,
-                                         alsoSendToChannel: threadRoot == nil ? nil : alsoToChannel))
+                                         alsoInChannel: threadRoot == nil ? nil : alsoToChannel))
     }
 
     public func edit(room: String, message: String, body: String) async throws {
@@ -151,40 +159,50 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     }
 
     public func react(room: String, message: String, emoji: String, on: Bool) async throws {
-        _ = try await request(on ? "PUT" : "DELETE", path("rooms", room, "messages", message, "reactions", emoji), as: Empty.self)
+        _ = try await request(on ? "POST" : "DELETE", path("rooms", room, "messages", message, "reactions"), body: ["emoji": emoji], as: Empty.self)
     }
 
     public func pin(room: String, message: String, on: Bool) async throws {
-        _ = try await request(on ? "PUT" : "DELETE", path("rooms", room, "messages", message, "pin"), as: Empty.self)
+        _ = try await request(on ? "POST" : "DELETE", path("rooms", room, "messages", message, "pin"), as: Empty.self)
     }
 
     public func pins(room: String) async throws -> [Message] {
-        try await request("GET", path("rooms", room, "pins"), as: MessagesBody.self).messages
+        try await request("GET", path("rooms", room, "pins"), as: MessagesBody.self).messages.items.map { var m = $0; m.roomId = room; return m }
     }
 
     public func members(room: String) async throws -> Members {
-        try await request("GET", path("rooms", room, "members"))
+        try await request("GET", path("rooms", room))
     }
 
-    public func directory() async throws -> [Participant] {
-        let d = try await request("GET", "directory", as: DirectoryBody.self)
-        return (d.people ?? []).map { var p = $0; p.kind = .person; return p } + (d.agents ?? []).map { var p = $0; p.kind = .agent; return p }
+    public func openDM(handle: String) async throws -> String {
+        try await request("POST", path("rooms", "dm"), body: ["handle": handle], as: Created.self).roomId
     }
 
-    struct CreateBody: Encodable { var kind: RoomKind; var name: String?; var handles: [String] }
-    struct CreatedBody: Decodable { var room: Room }
+    struct CreateBody: Encodable { var kind: RoomKind; var visibility: String; var name: String?; var members: [String] }
 
-    public func createConversation(kind: RoomKind, name: String?, handles: [String]) async throws -> Room {
-        try await request("POST", "rooms", body: CreateBody(kind: kind, name: name, handles: handles), as: CreatedBody.self).room
+    public func createRoom(kind: RoomKind, name: String?, members: [String]) async throws -> String {
+        try await request("POST", "rooms", body: CreateBody(kind: kind, visibility: kind == .channel ? "public" : "private", name: name, members: members),
+                          as: Created.self).roomId
+    }
+
+    public func join(room: String) async throws {
+        _ = try await request("POST", path("rooms", room, "join"), as: Empty.self)
+    }
+
+    public func reads() async throws -> [String: Int] {
+        try await request("GET", path("rooms", "reads"), as: ReadsBody.self).reads
     }
 
     public func markRead(room: String, seq: Int) async throws {
-        _ = try await request("POST", path("rooms", room, "read"), body: ["seq": seq], as: Empty.self)
+        _ = try await request("PUT", path("rooms", "reads"), body: ReadsBody(reads: [room: seq]), as: Empty.self)
     }
 
-    public func setMuted(room: String, muted: Bool) async throws {
-        // Served by viche-push (cloud-mcp PR #87, table room_push_prefs) until the person API has it.
-        _ = try await request("PUT", path("rooms", room, "mute"), body: ["muted": muted], base: pushBase, as: Empty.self)
+    public func notifyLevels() async throws -> [String: NotifyLevel] {
+        try await request("GET", path("rooms", "push"), as: PushBody.self).rooms ?? [:]
+    }
+
+    public func setNotify(room: String, level: NotifyLevel) async throws {
+        _ = try await request("PATCH", path("rooms", "push"), body: ["rooms": [room: level.rawValue]], as: Empty.self)
     }
 
     public func setAgentsMayAnswer(room: String, on: Bool) async throws {
@@ -192,51 +210,40 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     }
 
     public func search(query: String, room: String?) async throws -> [SearchHit] {
-        try await request("GET", "search", query: ["q": query, "room": room], as: HitsBody.self).hits
-    }
-
-    public func wait(cursor: String?, timeoutSeconds: Int) async throws -> WaitResult {
-        try await request("GET", "wait", query: ["cursor": cursor, "timeout_seconds": String(timeoutSeconds)],
-                          timeout: TimeInterval(timeoutSeconds + 15))
+        try await request("GET", path("rooms", "search"), query: ["q": query, "room": room], as: HitsBody.self).hits.items
     }
 
     struct DeviceBody: Encodable { var token: String; var platform: Platform; var environment: PushEnvironment; var bundleId: String }
 
     public func registerDevice(token: String, platform: Platform, environment: PushEnvironment) async throws {
         _ = try await request("POST", "devices", body: DeviceBody(token: token, platform: platform, environment: environment, bundleId: VicheConfig.bundleID),
-                              base: pushBase, as: Empty.self)
+                              push: true, as: Empty.self)
     }
 
     public func unregisterDevice(token: String) async throws {
-        _ = try await request("DELETE", path("devices", token), base: pushBase, as: Empty.self)
+        _ = try await request("DELETE", path("devices", token), push: true, as: Empty.self)
     }
 
-    public func agentTraffic(cursor: String?) async throws -> TrafficPage {
-        try await request("GET", "traffic", query: ["cursor": cursor])
+    public func agentTraffic(since: String) async throws -> TrafficPage {
+        try await request("GET", path("bus", "traffic"), query: ["since": since])
     }
 
     public func cardAction(room: String, message: String, action: CardAction) async throws {
-        _ = try await request("POST", path("rooms", room, "messages", message, "card-action"), body: action, as: Empty.self)
+        _ = try await request("POST", path("rooms", room, "cards", message, "actions"), body: action, as: Empty.self)
     }
 
-    public func setRole(room: String, handle: String, role: Role) async throws {
-        _ = try await request("PATCH", path("rooms", room, "members", handle), body: ["role": role.rawValue], as: Empty.self)
+    public func settings(room: String) async throws -> RoomSettings {
+        try await request("GET", path("rooms", room, "settings"))
+    }
+
+    struct PermsBody: Encodable { var perms: AgentPerms }
+
+    public func setPerms(room: String, handle: String, perms: AgentPerms) async throws {
+        _ = try await request("PATCH", path("rooms", room, "members", handle, "perms"), body: PermsBody(perms: perms), as: Empty.self)
     }
 
     public func removeMember(room: String, handle: String) async throws {
         _ = try await request("DELETE", path("rooms", room, "members", handle), as: Empty.self)
-    }
-
-    public func agentPolicy(room: String) async throws -> [AgentPolicy] {
-        try await request("GET", path("rooms", room, "agent-policy"), as: PolicyBody.self).policies
-    }
-
-    public func setAgentPolicy(room: String, policy: AgentPolicy) async throws {
-        _ = try await request("PUT", path("rooms", room, "agent-policy", policy.personHandle), body: policy, as: Empty.self)
-    }
-
-    public func invites(room: String) async throws -> [Invite] {
-        try await request("GET", path("rooms", room, "invites"), as: InvitesBody.self).invites
     }
 
     struct InviteBody: Encodable { var role: Role; var expiresDays: Int }
@@ -250,15 +257,11 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     }
 
     public func tokens() async throws -> [AccessToken] {
-        try await request("GET", "tokens", as: TokensBody.self).tokens
+        try await request("GET", path("rooms", "tokens"), as: TokensBody.self).tokens.items
     }
 
     public func revokeToken(id: String) async throws {
-        _ = try await request("DELETE", path("tokens", id), as: Empty.self)
-    }
-
-    public func audit(room: String) async throws -> [AuditEntry] {
-        try await request("GET", path("rooms", room, "audit"), as: AuditBody.self).events
+        _ = try await request("DELETE", path("rooms", "tokens", id), as: Empty.self)
     }
 }
 
