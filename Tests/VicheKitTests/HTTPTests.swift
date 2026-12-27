@@ -1,0 +1,144 @@
+import XCTest
+@testable import VicheKit
+
+/// Answers requests from a script, and records them.
+final class StubProtocol: URLProtocol {
+    struct Reply { var status: Int; var body: String; var headers: [String: String] = [:] }
+    nonisolated(unsafe) static var replies: [Reply] = []
+    nonisolated(unsafe) static var requests: [URLRequest] = []
+    nonisolated(unsafe) static var bodies: [Data] = []
+    static let lock = NSLock()
+
+    static func reset(_ r: [Reply]) { lock.lock(); replies = r; requests = []; bodies = []; lock.unlock() }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.lock.lock()
+        Self.requests.append(request)
+        var body = request.httpBody ?? Data()
+        if body.isEmpty, let s = request.httpBodyStream {
+            s.open(); var buf = [UInt8](repeating: 0, count: 65536)
+            while s.hasBytesAvailable { let n = s.read(&buf, maxLength: buf.count); if n <= 0 { break }; body.append(buf, count: n) }
+            s.close()
+        }
+        Self.bodies.append(body)
+        let r = Self.replies.isEmpty ? Reply(status: 500, body: "{}") : Self.replies.removeFirst()
+        Self.lock.unlock()
+        let resp = HTTPURLResponse(url: request.url!, statusCode: r.status, httpVersion: "HTTP/1.1", headerFields: r.headers)!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(r.body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+final class HTTPServiceTests: XCTestCase {
+    var session: URLSession!
+
+    override func setUp() {
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [StubProtocol.self]
+        session = URLSession(configuration: c)
+    }
+
+    func service(_ s: AuthSession = AuthSession(accessToken: "tok-1", refreshToken: "ref-1", expiresAt: Date().addingTimeInterval(3600), userID: "u", email: nil)) -> (HTTPService, MemoryStore) {
+        let store = MemoryStore(s)
+        let auth = AuthClient(baseURL: URL(string: "https://example.test")!, apiKey: "pk", urlSession: session)
+        return (HTTPService(base: URL(string: "https://example.test/functions/v1/viche")!, pushBase: URL(string: "https://example.test/functions/v1/viche-push")!,
+                            tokens: TokenProvider(store: store, auth: auth), urlSession: session), store)
+    }
+
+    func testSendsBearerAndSnakeCaseBody() async throws {
+        StubProtocol.reset([.init(status: 200, body: #"{"sent":true,"id":"m1","seq":9,"duplicate":false}"#)])
+        let (svc, _) = service()
+        let r = try await svc.send(room: "r1", body: "hi @gideon", clientMsgID: "c1", threadRoot: "t1", alsoToChannel: true)
+        XCTAssertEqual(r.seq, 9)
+        let req = StubProtocol.requests[0]
+        XCTAssertEqual(req.url?.path, "/functions/v1/viche/rooms/r1/messages")
+        XCTAssertEqual(req.httpMethod, "POST")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok-1")
+        let json = try JSONSerialization.jsonObject(with: StubProtocol.bodies[0]) as! [String: Any]
+        XCTAssertEqual(json["client_msg_id"] as? String, "c1")
+        XCTAssertEqual(json["thread_root"] as? String, "t1")
+        XCTAssertEqual(json["also_send_to_channel"] as? Bool, true)
+    }
+
+    func testRefreshesOnceOn401() async throws {
+        StubProtocol.reset([
+            .init(status: 401, body: #"{"error":{"code":"unauthorized","message":"x"}}"#),
+            .init(status: 200, body: #"{"access_token":"tok-2","refresh_token":"ref-2","expires_in":3600,"user":{"id":"u"}}"#),
+            .init(status: 200, body: #"{"rooms":[]}"#),
+        ])
+        let (svc, store) = service()
+        let rooms = try await svc.rooms()
+        XCTAssertEqual(rooms.count, 0)
+        XCTAssertEqual(store.load()?.accessToken, "tok-2")
+        XCTAssertEqual(StubProtocol.requests[1].url?.path, "/auth/v1/token")
+        XCTAssertEqual(StubProtocol.requests[2].value(forHTTPHeaderField: "Authorization"), "Bearer tok-2")
+    }
+
+    func testExpiredTokenIsRefreshedFirst() async throws {
+        StubProtocol.reset([
+            .init(status: 200, body: #"{"access_token":"tok-3","refresh_token":"ref-3","expires_in":3600,"user":{"id":"u"}}"#),
+            .init(status: 200, body: #"{"handle":"gabe","is_owner":true}"#),
+        ])
+        let (svc, _) = service(AuthSession(accessToken: "old", refreshToken: "r", expiresAt: Date().addingTimeInterval(-5), userID: "u", email: nil))
+        let me = try await svc.me()
+        XCTAssertTrue(me.isOwner)
+        XCTAssertEqual(StubProtocol.requests.last?.value(forHTTPHeaderField: "Authorization"), "Bearer tok-3")
+    }
+
+    func testRoomsDisabledIsTheSetUpState() async {
+        StubProtocol.reset([.init(status: 503, body: #"{"error":{"code":"rooms_disabled","message":"off"}}"#)])
+        let (svc, _) = service()
+        do { _ = try await svc.rooms(); XCTFail() } catch let e as VicheError { XCTAssertEqual(e, .settingUp(code: "rooms_disabled")) } catch { XCTFail() }
+    }
+
+    func testDevicesAndMuteGoToThePushFunction() async throws {
+        StubProtocol.reset([.init(status: 200, body: #"{"registered":true}"#), .init(status: 200, body: #"{"room_id":"r","muted":true}"#)])
+        let (svc, _) = service()
+        try await svc.registerDevice(token: "abcd", platform: .ios, environment: .sandbox)
+        try await svc.setMuted(room: "r", muted: true)
+        XCTAssertEqual(StubProtocol.requests[0].url?.path, "/functions/v1/viche-push/devices")
+        let json = try JSONSerialization.jsonObject(with: StubProtocol.bodies[0]) as! [String: Any]
+        XCTAssertEqual(json["bundle_id"] as? String, "ai.my2b.viche")
+        XCTAssertEqual(json["platform"] as? String, "ios")
+        XCTAssertEqual(StubProtocol.requests[1].url?.path, "/functions/v1/viche-push/rooms/r/mute")
+        XCTAssertEqual(StubProtocol.requests[1].httpMethod, "PUT")
+    }
+
+    func testPathPartsAreEscaped() async throws {
+        StubProtocol.reset([.init(status: 200, body: "{}")])
+        let (svc, _) = service()
+        try await svc.react(room: "r", message: "m", emoji: "👍", on: true)
+        XCTAssertEqual(StubProtocol.requests[0].httpMethod, "PUT")
+        XCTAssertTrue(StubProtocol.requests[0].url!.absoluteString.hasSuffix("/viche/rooms/r/messages/m/reactions/%F0%9F%91%8D"), StubProtocol.requests[0].url!.absoluteString)
+    }
+
+    func testIdsCannotWalkThePath() async throws {
+        StubProtocol.reset([.init(status: 200, body: #"{"messages":[]}"#)])
+        let (svc, _) = service()
+        _ = try await svc.thread(room: "../../admin", root: "a/b?c#d")
+        let s = StubProtocol.requests[0].url!.absoluteString
+        XCTAssertTrue(s.hasPrefix("https://example.test/functions/v1/viche/rooms/"), s)
+        XCTAssertFalse(s.contains("?"), s)
+        XCTAssertTrue(s.contains("a%2Fb%3Fc%23d"), s)
+    }
+
+    func testSignInWrongPasswordIsUnauthorized() async {
+        StubProtocol.reset([.init(status: 400, body: #"{"error":"invalid_grant"}"#)])
+        let auth = AuthClient(baseURL: URL(string: "https://example.test")!, apiKey: "pk", urlSession: session)
+        do { _ = try await auth.signIn(email: "a@b.c", password: "nope"); XCTFail() } catch let e as VicheError { XCTAssertEqual(e, .unauthorized) } catch { XCTFail() }
+        XCTAssertEqual(StubProtocol.requests[0].value(forHTTPHeaderField: "apikey"), "pk")
+    }
+
+    func testNetworkFailureIsOffline() async {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 1
+        let dead = URLSession(configuration: c)
+        let store = MemoryStore(AuthSession(accessToken: "a", refreshToken: "r", expiresAt: .distantFuture, userID: "u", email: nil))
+        let svc = HTTPService(base: URL(string: "https://127.0.0.1:1/x")!, tokens: TokenProvider(store: store, auth: AuthClient()), urlSession: dead)
+        do { _ = try await svc.rooms(); XCTFail() } catch let e as VicheError { XCTAssertEqual(e, .offline) } catch { XCTFail("\(error)") }
+    }
+}

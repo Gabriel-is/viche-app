@@ -1,0 +1,130 @@
+# The Xcode project is made from this by scripts/gen.sh (xcodegen); it isn't committed.
+# One SwiftUI code base, built for iPhone (iOS 17+) and Mac (macOS 14+).
+# Signing: the team is given on the command line or in Xcode, never here.
+name: Viche
+options:
+  deploymentTarget: { iOS: "17.0", macOS: "14.0" }
+  createIntermediateGroups: true
+  bundleIdPrefix: ai.my2b
+settings:
+  SWIFT_VERSION: "5.0"
+  CURRENT_PROJECT_VERSION: "1"
+  MARKETING_VERSION: "0.1.0"
+  CODE_SIGN_STYLE: Automatic
+  DEVELOPMENT_TEAM: ""
+  ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+  DEAD_CODE_STRIPPING: "YES"
+targets:
+  # Everything except the app shells: models, API, store, views, theme.
+  VicheKit:
+    type: framework
+    platform: [iOS, macOS]
+    sources: [Sources/VicheKit]
+    settings:
+      PRODUCT_NAME: VicheKit
+      PRODUCT_BUNDLE_IDENTIFIER: ai.my2b.viche.kit
+      GENERATE_INFOPLIST_FILE: "YES"
+      APPLICATION_EXTENSION_API_ONLY: "YES"
+      SKIP_INSTALL: "YES"
+      TARGETED_DEVICE_FAMILY: "1,2"
+
+  Viche:
+    type: application
+    platform: [iOS, macOS]
+    sources:
+      - path: App
+        excludes: ["*.entitlements", "Info-*.plist"]
+    dependencies:
+      - target: VicheKit_${platform}
+      - target: VicheWidgets_${platform}
+    settings:
+      base:
+        PRODUCT_NAME: Viche
+        PRODUCT_BUNDLE_IDENTIFIER: ai.my2b.viche
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_ENTITLEMENTS: App/Viche-${platform}.entitlements
+        INFOPLIST_FILE: App/Info-${platform}.plist
+        ENABLE_HARDENED_RUNTIME: "YES"
+        ENABLE_APP_SANDBOX: "YES"
+    info:
+      path: App/Info-${platform}.plist
+      properties:
+        CFBundleDisplayName: Viche
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.social-networking
+        UILaunchScreen: {}
+        UIBackgroundModes: [remote-notification, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [ai.my2b.viche.refresh]
+        ITSAppUsesNonExemptEncryption: false
+        VicheKeychainGroup: $(AppIdentifierPrefix)ai.my2b.viche.shared
+        CFBundleURLTypes:
+          - CFBundleURLName: ai.my2b.viche
+            CFBundleURLSchemes: [viche]
+
+  VicheWidgets:
+    type: app-extension
+    platform: [iOS, macOS]
+    sources:
+      - path: Widgets
+        excludes: ["*.entitlements", "Info-*.plist"]
+    dependencies:
+      - target: VicheKit_${platform}
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_NAME: VicheWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: ai.my2b.viche.widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Widgets/VicheWidgets-${platform}.entitlements
+        INFOPLIST_FILE: Widgets/Info-${platform}.plist
+        ENABLE_HARDENED_RUNTIME: "YES"
+        ENABLE_APP_SANDBOX: "YES"
+        SKIP_INSTALL: "YES"
+    info:
+      path: Widgets/Info-${platform}.plist
+      properties:
+        CFBundleDisplayName: Viche
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        VicheKeychainGroup: $(AppIdentifierPrefix)ai.my2b.viche.shared
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  # Logic tests: no host app, so nothing launches (no window on the Mac).
+  VicheKitTests:
+    type: bundle.unit-test
+    platform: [iOS, macOS]
+    sources: [Tests/VicheKitTests]
+    dependencies:
+      - target: VicheKit_${platform}
+    settings:
+      GENERATE_INFOPLIST_FILE: "YES"
+      PRODUCT_BUNDLE_IDENTIFIER: ai.my2b.viche.tests
+
+  # iPhone UI tests (simulator). The Mac UI tests run only on CI's runner.
+  VicheUITests:
+    type: bundle.ui-testing
+    platform: [iOS, macOS]
+    sources: [Tests/VicheUITests]
+    dependencies:
+      - target: Viche_${platform}
+    settings:
+      GENERATE_INFOPLIST_FILE: "YES"
+      PRODUCT_BUNDLE_IDENTIFIER: ai.my2b.viche.uitests
+      TEST_TARGET_NAME: Viche_${platform}
+
+schemes:
+  Viche-iOS:
+    build: { targets: { Viche_iOS: all, VicheKitTests_iOS: [test], VicheUITests_iOS: [test] } }
+    test: { targets: [VicheKitTests_iOS, VicheUITests_iOS] }
+    run: { config: Debug }
+  Viche-macOS:
+    build: { targets: { Viche_macOS: all, VicheKitTests_macOS: [test] } }
+    test: { targets: [VicheKitTests_macOS] }
+  Viche-macOS-UI:
+    build: { targets: { Viche_macOS: all, VicheUITests_macOS: [test] } }
+    test: { targets: [VicheUITests_macOS] }
