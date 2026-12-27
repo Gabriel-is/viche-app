@@ -204,10 +204,27 @@ public enum InstallIdentity {
     static let service = "ai.my2b.viche.install"
 
     public static func current() -> String {
-        if let v = read(), valid(v) { return v }
+        switch read() {
+        case .found(let v) where valid(v): return v
+        case .unavailable:
+            // The Keychain can't be read right now (e.g. before first unlock):
+            // never mint a new secret then, or the install would change its mind.
+            if let v = UserDefaults.standard.string(forKey: service), valid(v) { return v }
+            return make()
+        default: break
+        }
         let v = make()
-        if !write(v) { UserDefaults.standard.set(v, forKey: service) } // unsigned builds without a keychain
-        return v
+        switch write(v) {
+        case errSecSuccess: return v
+        case errSecDuplicateItem:
+            if case .found(let existing) = read(), valid(existing) { return existing }
+            return v
+        default:
+            // Builds without a usable Keychain (unsigned Mac builds): the secret
+            // only binds the device to this install, so UserDefaults is enough.
+            UserDefaults.standard.set(v, forKey: service)
+            return v
+        }
     }
 
     public static func valid(_ s: String) -> Bool {
@@ -216,7 +233,10 @@ public enum InstallIdentity {
 
     static func make() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            bytes = (0..<32).map { _ in UInt8.random(in: 0...255, using: &rng) }
+        }
         return Data(bytes).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
@@ -229,17 +249,21 @@ public enum InstallIdentity {
         return q
     }
 
-    static func read() -> String? {
+    enum ReadResult { case found(String), missing, unavailable }
+
+    static func read() -> ReadResult {
         var q = query(); q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        if SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data { return String(data: d, encoding: .utf8) }
-        return UserDefaults.standard.string(forKey: service)
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecSuccess, let d = out as? Data, let v = String(data: d, encoding: .utf8) { return .found(v) }
+        if let v = UserDefaults.standard.string(forKey: service), valid(v) { return .found(v) }
+        return status == errSecItemNotFound || status == errSecMissingEntitlement ? .missing : .unavailable
     }
 
-    static func write(_ v: String) -> Bool {
+    static func write(_ v: String) -> OSStatus {
         var q = query()
         q[kSecValueData as String] = Data(v.utf8)
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+        return SecItemAdd(q as CFDictionary, nil)
     }
 }

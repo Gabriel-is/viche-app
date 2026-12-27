@@ -87,6 +87,12 @@ final class InstallIdentityTests: XCTestCase {
         XCTAssertFalse(InstallIdentity.valid("short"))
         XCTAssertFalse(InstallIdentity.valid(String(repeating: "a", count: 40) + "/"))
     }
+
+    func testInstallSecretIsStable() {
+        let a = InstallIdentity.current()
+        XCTAssertTrue(InstallIdentity.valid(a))
+        XCTAssertEqual(InstallIdentity.current(), a, "the same install always sends the same secret")
+    }
 }
 
 final class CardTests: XCTestCase {
