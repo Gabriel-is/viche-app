@@ -80,9 +80,9 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(store.rooms.count, 4)
         let fam = store.room(family)!
         XCTAssertGreaterThan(fam.unread, 0)
-        XCTAssertEqual(fam.mentionsUnread, 1, "gideon mentioned @gabe")
+        XCTAssertEqual(fam.mentionsUnread, 1, "leo mentioned @ana")
         XCTAssertEqual(store.room(dm)?.unread, 2)
-        XCTAssertEqual(store.profile?.handle, "gabe")
+        XCTAssertEqual(store.profile?.handle, "ana")
         XCTAssertEqual(store.level, 34)
         XCTAssertEqual(store.room(DemoService.homework)?.notify, .mentions, "levels come from the push choices")
         // "Only mentions" rooms count only mentions toward the badge.
@@ -190,7 +190,7 @@ final class StoreTests: XCTestCase {
         XCTAssertTrue(store.timeline(room: dm).first { $0.id == mine.id }!.deleted)
 
         // Someone else's message can't be edited.
-        let theirs = store.timeline(room: dm).first { $0.authorHandle == "gideon" }!
+        let theirs = store.timeline(room: dm).first { $0.authorHandle == "leo" }!
         await store.edit(theirs, body: "hacked")
         XCTAssertNotNil(store.banner)
         XCTAssertNotEqual(store.timeline(room: dm).first { $0.id == theirs.id }?.body, "hacked")
@@ -214,18 +214,18 @@ final class StoreTests: XCTestCase {
     func testOwnerOnlySwitchAndPolicyWidening() async throws {
         let (store, demo) = makeStore()
         await store.refresh()
-        let hw = "11111111-0000-4000-8000-000000000004" // gabe is a member here, not the owner
+        let hw = "11111111-0000-4000-8000-000000000004" // ana is a member here, not the owner
         await store.setAgentsMayAnswer(hw, true)
         XCTAssertEqual(store.room(hw)?.agentsMayAnswer, false)
         var wider = AgentPerms(); wider["answer_on_mention"] = true
         do {
-            try await demo.setPerms(room: hw, handle: "gabe", perms: wider)
+            try await demo.setPerms(room: hw, handle: "ana", perms: wider)
             XCTFail("a member can't widen")
         } catch let e as VicheError { XCTAssertEqual(e, .refused(code: "room_owner_only", message: "")) }
         var narrower = AgentPerms(); narrower["post"] = false
-        try await demo.setPerms(room: hw, handle: "gabe", perms: narrower) // narrowing your own is fine
+        try await demo.setPerms(room: hw, handle: "ana", perms: narrower) // narrowing your own is fine
         do {
-            try await demo.setPerms(room: hw, handle: "gideon", perms: narrower)
+            try await demo.setPerms(room: hw, handle: "leo", perms: narrower)
             XCTFail("a member can't change someone else's")
         } catch {}
         await store.setAgentsMayAnswer(family, true)
@@ -238,12 +238,12 @@ final class StoreTests: XCTestCase {
         await store.refresh()
         await store.open(room: family)
         store.startLive()
-        await demo.receive(room: family, from: "gideon", body: "@gabe dinner?")
-        for _ in 0..<40 where store.timeline(room: family).last?.body != "@gabe dinner?" {
+        await demo.receive(room: family, from: "leo", body: "@ana dinner?")
+        for _ in 0..<40 where store.timeline(room: family).last?.body != "@ana dinner?" {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         store.stopLive()
-        XCTAssertEqual(store.timeline(room: family).last?.body, "@gabe dinner?")
+        XCTAssertEqual(store.timeline(room: family).last?.body, "@ana dinner?")
     }
 
     func testWidgetSnapshotIsWrittenAndOrdered() async throws {
@@ -282,8 +282,8 @@ final class StoreTests: XCTestCase {
         await store.refresh()
         await store.open(room: dm)
         let handles = store.mentionCandidates(room: dm).map(\.handle)
-        XCTAssertTrue(handles.contains("gideon/codex"))
-        XCTAssertTrue(handles.contains("gabe/opus"))
+        XCTAssertTrue(handles.contains("leo/codex"))
+        XCTAssertTrue(handles.contains("ana/opus"))
     }
 
     func testSearchAndNewDM() async {
@@ -291,9 +291,9 @@ final class StoreTests: XCTestCase {
         await store.refresh()
         let hits = await store.search("fractions")
         XCTAssertEqual(hits.first?.roomId, family)
-        let room = await store.startConversation(kind: .dm, name: nil, handles: ["gideon"])
+        let room = await store.startConversation(kind: .dm, name: nil, handles: ["leo"])
         XCTAssertEqual(room?.id, dm, "an existing DM is reused")
-        let ch = await store.startConversation(kind: .channel, name: "trips", handles: ["gideon"])
+        let ch = await store.startConversation(kind: .channel, name: "trips", handles: ["leo"])
         XCTAssertEqual(ch?.kind, .channel)
         XCTAssertTrue(store.rooms.contains { $0.name == "trips" })
     }
@@ -330,7 +330,7 @@ final class StoreTests: XCTestCase {
     func testLoadEarlierHistory() async {
         let (store, demo) = makeStore()
         await store.refresh()
-        for i in 0..<70 { await demo.receive(room: DemoService.homework, from: "gideon", body: "note \(i)") }
+        for i in 0..<70 { await demo.receive(room: DemoService.homework, from: "leo", body: "note \(i)") }
         await store.open(room: DemoService.homework)
         XCTAssertEqual(store.timeline(room: DemoService.homework).count, 50)
         let more = await store.loadEarlier(room: DemoService.homework)

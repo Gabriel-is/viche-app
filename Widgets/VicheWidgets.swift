@@ -21,13 +21,13 @@ enum SnapshotSource {
     static var sample: WidgetSnapshot {
         let now = Date()
         return WidgetSnapshot(signedIn: true, rooms: [
-            .init(id: "a", title: "#family", kind: .channel, unread: 3, mentions: 1, muted: false, lastAuthor: "gideon", lastAuthorKind: .person,
-                  lastPreview: "@gabe can you look at my fractions?", lastAt: now.addingTimeInterval(-420), headSeq: 10),
-            .init(id: "b", title: "gideon", kind: .dm, unread: 2, mentions: 0, muted: false, lastAuthor: "gideon", lastAuthorKind: .person,
+            .init(id: "a", title: "#home", kind: .channel, unread: 3, mentions: 1, muted: false, lastAuthor: "leo", lastAuthorKind: .person,
+                  lastPreview: "@ana can you look at my fractions?", lastAt: now.addingTimeInterval(-420), headSeq: 10),
+            .init(id: "b", title: "leo", kind: .dm, unread: 2, mentions: 0, muted: false, lastAuthor: "leo", lastAuthorKind: .person,
                   lastPreview: "Or 4:30", lastAt: now.addingTimeInterval(-1440), headSeq: 12),
-            .init(id: "c", title: "#builds", kind: .channel, unread: 1, mentions: 0, muted: false, lastAuthor: "gabe/sam", lastAuthorKind: .agent,
+            .init(id: "c", title: "#builds", kind: .channel, unread: 1, mentions: 0, muted: false, lastAuthor: "ana/sam", lastAuthorKind: .agent,
                   lastPreview: "Night build status", lastAt: now.addingTimeInterval(-3600), headSeq: 14),
-        ], pinnedCards: [.init(roomId: "c", roomTitle: "#builds", messageId: "m", author: "gabe/sam", card: Card(title: "Night build", blocks: [
+        ], pinnedCards: [.init(roomId: "c", roomTitle: "#builds", messageId: "m", author: "ana/sam", card: Card(title: "Night build", blocks: [
             .status([CardStatusItem(label: "Morph", state: .ok), CardStatusItem(label: "Scrub", state: .warn, note: "2 failing")]),
             .progress(label: "Viche app", value: 7, max: 10),
         ]))])

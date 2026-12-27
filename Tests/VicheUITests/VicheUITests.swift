@@ -21,7 +21,7 @@ final class VicheUITests: XCTestCase {
     }
 
     func openFamily(_ app: XCUIApplication) {
-        let row = app.descendants(matching: .any)["room.#family"].firstMatch
+        let row = app.descendants(matching: .any)["room.#home"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5) || app.textViews["composer.field"].waitForExistence(timeout: 1))
@@ -44,8 +44,8 @@ final class VicheUITests: XCTestCase {
 
     func testRoomListShowsConversationsAndBadges() {
         let app = launch()
-        XCTAssertTrue(app.descendants(matching: .any)["room.#family"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["room.gideon"].exists, "the DM")
+        XCTAssertTrue(app.descendants(matching: .any)["room.#home"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["room.leo"].exists, "the DM")
         XCTAssertTrue(app.descendants(matching: .any)["1 mention"].firstMatch.exists, "the mention badge")
         shot(app, "room-list")
     }
@@ -56,12 +56,12 @@ final class VicheUITests: XCTestCase {
         let field = composer(app)
         press(field, in: app)
         field.typeText("thanks @co")
-        let suggestion = app.buttons["mention.gideon/codex"]
+        let suggestion = app.buttons["mention.leo/codex"]
         XCTAssertTrue(suggestion.waitForExistence(timeout: 5), "anyone's agent can be tagged")
         press(suggestion, in: app)
         field.typeText("nice work")
         press(app.buttons["composer.send"], in: app)
-        XCTAssertTrue(app.staticTexts["thanks @gideon/codex nice work"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["thanks @leo/codex nice work"].waitForExistence(timeout: 5))
         shot(app, "room-after-send")
     }
 
@@ -93,7 +93,7 @@ final class VicheUITests: XCTestCase {
         app.buttons["room.info"].tap()
         XCTAssertTrue(app.switches["room.agentsMayAnswer"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["room.notify"].firstMatch.exists, "notification level picker")
-        let perms = app.descendants(matching: .any)["perms.gideon"].firstMatch
+        let perms = app.descendants(matching: .any)["perms.leo"].firstMatch
         for _ in 0..<4 where !perms.exists { app.swipeUp() }
         XCTAssertTrue(perms.waitForExistence(timeout: 5), "agent permissions")
         shot(app, "room-settings")

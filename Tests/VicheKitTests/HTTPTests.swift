@@ -50,9 +50,9 @@ final class HTTPServiceTests: XCTestCase {
     }
 
     func testPostsAsThePersonWithTheSessionCookie() async throws {
-        StubProtocol.reset([.init(status: 201, body: #"{"sent":true,"id":"m1","seq":9,"as":"gabe","kind":"person","hop":0,"mentions":["gideon"],"at":"2026-12-27T10:00:00Z"}"#)])
+        StubProtocol.reset([.init(status: 201, body: #"{"sent":true,"id":"m1","seq":9,"as":"ana","kind":"person","hop":0,"mentions":["leo"],"at":"2026-12-27T10:00:00Z"}"#)])
         let (svc, _) = service()
-        let r = try await svc.send(room: "r1", body: "hi @gideon", clientMsgID: "c1", threadRoot: "t1", alsoToChannel: true)
+        let r = try await svc.send(room: "r1", body: "hi @leo", clientMsgID: "c1", threadRoot: "t1", alsoToChannel: true)
         XCTAssertEqual(r.seq, 9)
         let req = StubProtocol.requests[0]
         XCTAssertEqual(req.url?.path, "/api/rooms/r1/messages")
@@ -100,17 +100,17 @@ final class HTTPServiceTests: XCTestCase {
         let (svc, _) = service()
         _ = try await svc.messages(room: "r", beforeSeq: 40, limit: 50)
         XCTAssertTrue(StubProtocol.requests[0].url!.query!.contains("before=40"))
-        _ = try await svc.createRoom(kind: .channel, name: "trips", members: [], isPrivate: true, handle: "gabe", level: 34)
+        _ = try await svc.createRoom(kind: .channel, name: "trips", members: [], isPrivate: true, handle: "ana", level: 34)
         let a = try JSONSerialization.jsonObject(with: StubProtocol.bodies[1]) as! [String: Any]
         XCTAssertEqual(a["visibility"] as? String, "private")
-        _ = try await svc.createRoom(kind: .channel, name: "trips", members: [], isPrivate: false, handle: "gabe", level: 32)
+        _ = try await svc.createRoom(kind: .channel, name: "trips", members: [], isPrivate: false, handle: "ana", level: 32)
         let b = try JSONSerialization.jsonObject(with: StubProtocol.bodies[2]) as! [String: Any]
-        XCTAssertEqual(b["handle"] as? String, "gabe", "a 032 server takes { name, handle }")
+        XCTAssertEqual(b["handle"] as? String, "ana", "a 032 server takes { name, handle }")
         XCTAssertNil(b["kind"])
     }
 
     func testCardTapBody() async throws {
-        StubProtocol.reset([.init(status: 201, body: #"{"tapped":true,"seq":1,"action_id":"todo:push","value":"done","by":"gabe"}"#)])
+        StubProtocol.reset([.init(status: 201, body: #"{"tapped":true,"seq":1,"action_id":"todo:push","value":"done","by":"ana"}"#)])
         let (svc, _) = service()
         try await svc.cardAction(room: "r", message: "m", action: .tick(checklist: "todo", item: "push", done: true))
         XCTAssertEqual(StubProtocol.requests[0].url?.path, "/api/rooms/r/cards/m/actions")
@@ -136,11 +136,11 @@ final class HTTPServiceTests: XCTestCase {
     func testExpiredTokenIsRefreshedFirst() async throws {
         StubProtocol.reset([
             .init(status: 200, body: #"{"access_token":"tok-3","refresh_token":"ref-3","expires_in":3600,"user":{"id":"u"}}"#),
-            .init(status: 200, body: #"{"rooms":[],"me":{"handle":"gabe","via":"cookie"},"level":34}"#),
+            .init(status: 200, body: #"{"rooms":[],"me":{"handle":"ana","via":"cookie"},"level":34}"#),
         ])
         let (svc, _) = service(AuthSession(accessToken: "old", refreshToken: "r", expiresAt: Date().addingTimeInterval(-5), userID: "u", email: nil))
         let page = try await svc.rooms()
-        XCTAssertEqual(page.me.handle, "gabe")
+        XCTAssertEqual(page.me.handle, "ana")
         XCTAssertEqual(StubProtocol.requests.last?.value(forHTTPHeaderField: "Cookie"), "sb-access-token=tok-3")
     }
 
@@ -200,6 +200,13 @@ final class HTTPServiceTests: XCTestCase {
         XCTAssertTrue(s.hasPrefix("https://example.test/api/rooms/"), s)
         XCTAssertFalse(s.contains("?"), s)
         XCTAssertTrue(s.contains("a%2Fb%3Fc%23d/pins"), s)
+    }
+
+    func testSignOutIsThisDeviceOnly() async {
+        StubProtocol.reset([.init(status: 204, body: "")])
+        let auth = AuthClient(baseURL: URL(string: "https://example.test")!, apiKey: "pk", urlSession: session)
+        await auth.signOut(AuthSession(accessToken: "a", refreshToken: "r", expiresAt: .distantFuture, userID: "u", email: nil))
+        XCTAssertEqual(StubProtocol.requests[0].url?.query, "scope=local", "never every browser and device")
     }
 
     func testSignInWrongPasswordIsUnauthorized() async {

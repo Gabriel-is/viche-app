@@ -102,7 +102,7 @@ For the Mac app, the same with `macos` at the end:
 ```
 cd ~/code/viche-app && VICHE_TEAM_ID=<TEAM_ID> ASC_KEY_ID=<ASC_KEY_ID> ASC_ISSUER_ID=<ISSUER_ID> ASC_KEY_PATH=~/.appstoreconnect/AuthKey_<ASC_KEY_ID>.p8 scripts/testflight.sh macos
 ```
-After Apple processes the build (10 to 30 minutes), open https://appstoreconnect.apple.com/apps, pick Viche, **TestFlight**, and add yourself and Gideon as internal testers. Install the TestFlight app on each iPhone: https://apps.apple.com/app/testflight/id899247664
+After Apple processes the build (10 to 30 minutes), open https://appstoreconnect.apple.com/apps, pick Viche, **TestFlight**, and add yourself and anyone else who should get it as testers. Install the TestFlight app on each iPhone: https://apps.apple.com/app/testflight/id899247664
 
 ## 9. On each device
 

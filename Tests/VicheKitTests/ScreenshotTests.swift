@@ -48,8 +48,8 @@ final class ScreenshotTests: XCTestCase {
         let store = await demoStore()
         await store.open(room: "11111111-0000-4000-8000-000000000001")
         let view = MacShot(store: store, room: "11111111-0000-4000-8000-000000000001")
-        try await render(view, size: CGSize(width: 1100, height: 720), name: "mac-family")
-        try await render(view.modifier(Themed(.dark)), size: CGSize(width: 1100, height: 720), name: "mac-family-dark", dark: true)
+        try await render(view, size: CGSize(width: 1100, height: 720), name: "mac-home")
+        try await render(view.modifier(Themed(.dark)), size: CGSize(width: 1100, height: 720), name: "mac-home-dark", dark: true)
     }
 
     func testMacCardsRoom() async throws {

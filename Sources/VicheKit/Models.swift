@@ -177,9 +177,9 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var roomId: String
     public var seq: Int
-    /// The verified member ("gideon"); for an agent, its person.
+    /// The verified member ("leo"); for an agent, its person.
     public var person: String
-    /// "gideon/codex" for an agent; nil for a person.
+    /// "leo/codex" for an agent; nil for a person.
     public var agentHandle: String?
     public var authorKind: AuthorKind
     public var agentClaimed: String?
@@ -356,7 +356,7 @@ public struct Participant: Codable, Hashable, Identifiable, Sendable {
         self.agentClaimed = agentClaimed; self.modelClaimed = modelClaimed
     }
 
-    /// The person an agent belongs to ("gideon" for "gideon/codex").
+    /// The person an agent belongs to ("leo" for "leo/codex").
     public var personHandle: String { String(handle.split(separator: "/").first ?? Substring(handle)) }
 }
 
@@ -530,6 +530,7 @@ public struct SessionHealth: Codable, Hashable, Identifiable, Sendable {
     public var unacked: Int
     public var oldestUnackedAgeS: Int?
     public var expired: Int
+    /// The server's median can be a half second (12.5); kept as whole seconds.
     public var medianReplyLatencyS: Int?
     public var id: String { session }
 
@@ -549,9 +550,9 @@ public struct SessionHealth: Codable, Hashable, Identifiable, Sendable {
         sent = try c.decodeIfPresent(Int.self, forKey: .sent) ?? 0
         received = try c.decodeIfPresent(Int.self, forKey: .received) ?? 0
         unacked = try c.decodeIfPresent(Int.self, forKey: .unacked) ?? 0
-        oldestUnackedAgeS = try c.decodeIfPresent(Int.self, forKey: .oldestUnackedAgeS)
+        oldestUnackedAgeS = (try? c.decodeIfPresent(Double.self, forKey: .oldestUnackedAgeS)).flatMap { $0 }.map { Int($0.rounded()) }
         expired = try c.decodeIfPresent(Int.self, forKey: .expired) ?? 0
-        medianReplyLatencyS = try c.decodeIfPresent(Int.self, forKey: .medianReplyLatencyS)
+        medianReplyLatencyS = (try? c.decodeIfPresent(Double.self, forKey: .medianReplyLatencyS)).flatMap { $0 }.map { Int($0.rounded()) }
     }
 
     /// The health line: failing when its messages are expiring or wake-ups

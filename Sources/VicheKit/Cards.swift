@@ -278,7 +278,7 @@ public struct AuditEntry: Codable, Hashable, Identifiable, Sendable {
         self.at = at; self.action = action; self.by = by; self.target = target
     }
 
-    /// "gabe invited a member", "gabe removed gideon"...
+    /// "ana invited a member", "ana removed leo"...
     public var sentence: String {
         let actor = by ?? "someone"
         let t = target.map { " " + $0 } ?? ""

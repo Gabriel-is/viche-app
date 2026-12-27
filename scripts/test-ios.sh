@@ -39,7 +39,7 @@ if [ -n "$shots" ]; then
       sleep 4
       xcrun simctl io "$phone" screenshot "$shots/iphone-$mode-$look.png" >/dev/null 2>&1
     done
-    for room in family:11111111-0000-4000-8000-000000000001 builds:11111111-0000-4000-8000-000000000003 dm:11111111-0000-4000-8000-000000000002; do
+    for room in home:11111111-0000-4000-8000-000000000001 builds:11111111-0000-4000-8000-000000000003 dm:11111111-0000-4000-8000-000000000002; do
       xcrun simctl terminate "$phone" ai.my2b.viche 2>/dev/null || true
       xcrun simctl launch "$phone" ai.my2b.viche -VicheDemo YES -VicheOpenRoom "${room#*:}" >/dev/null
       sleep 5

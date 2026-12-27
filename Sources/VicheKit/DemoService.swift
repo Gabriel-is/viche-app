@@ -7,7 +7,7 @@ public actor DemoService: VicheService {
     public enum Mode: String, Sendable { case normal, settingUp, offline }
 
     public var mode: Mode
-    let meHandle = "gabe"
+    let meHandle = "ana"
     var rooms: [String: Room] = [:]
     var messages: [String: [Message]] = [:]
     var members: [String: Members] = [:]
@@ -30,11 +30,11 @@ public actor DemoService: VicheService {
         self.mode = mode
         func ago(_ m: Double) -> Date { now.addingTimeInterval(-m * 60) }
 
-        let people = [Participant(handle: "gabe", kind: .person, role: .owner), Participant(handle: "gideon", kind: .person, role: .member)]
+        let people = [Participant(handle: "ana", kind: .person, role: .owner), Participant(handle: "leo", kind: .person, role: .member)]
         let agents = [
-            Participant(handle: "gabe/opus", kind: .agent, agentClaimed: "opus", modelClaimed: "claude-opus-5-5"),
-            Participant(handle: "gabe/sam", kind: .agent, agentClaimed: "sam", modelClaimed: "claude-opus-5-5"),
-            Participant(handle: "gideon/codex", kind: .agent, agentClaimed: "codex", modelClaimed: "gpt-5.3-codex"),
+            Participant(handle: "ana/opus", kind: .agent, agentClaimed: "opus", modelClaimed: "claude-opus-5-5"),
+            Participant(handle: "ana/sam", kind: .agent, agentClaimed: "sam", modelClaimed: "claude-opus-5-5"),
+            Participant(handle: "leo/codex", kind: .agent, agentClaimed: "codex", modelClaimed: "gpt-5.3-codex"),
         ]
         let all = Members(people: people, agents: agents)
 
@@ -50,25 +50,25 @@ public actor DemoService: VicheService {
         }
         func add(_ r: Room, _ list: [Message], _ p: [String: AgentPerms] = [:]) {
             rooms[r.id] = r; messages[r.id] = list; members[r.id] = all
-            perms[r.id] = ["gabe": AgentPerms(), "gideon": AgentPerms()].merging(p) { _, n in n }
+            perms[r.id] = ["ana": AgentPerms(), "leo": AgentPerms()].merging(p) { _, n in n }
         }
 
         let fam = DemoService.family
-        add(Room(id: fam, name: "family", kind: .channel, role: .owner, yourHandle: "gabe", lastReadSeq: 104, memberHandles: ["gabe", "gideon"]), [
-            msg(fam, "gideon", .person, "Can we do **pizza** Friday? 🍕", 180, reactions: [Reaction(emoji: "👍", count: 2, mine: true)]),
-            msg(fam, "gabe", .person, "Yes. Ask @gabe/opus to find a place near the lake.", 170, mentions: ["gabe/opus"], replies: 2, id: "m-fam-root"),
-            msg(fam, "gabe/opus", .agent, "Three options near the lake, all open until 10 PM. My pick is the one with the patio.", 168,
+        add(Room(id: fam, name: "home", kind: .channel, role: .owner, yourHandle: "ana", lastReadSeq: 104, memberHandles: ["ana", "leo"]), [
+            msg(fam, "leo", .person, "Can we do **pizza** Friday? 🍕", 180, reactions: [Reaction(emoji: "👍", count: 2, mine: true)]),
+            msg(fam, "ana", .person, "Yes. Ask @ana/opus to find a place near the lake.", 170, mentions: ["ana/opus"], replies: 2, id: "m-fam-root"),
+            msg(fam, "ana/opus", .agent, "Three options near the lake, all open until 10 PM. My pick is the one with the patio.", 168,
                 agent: "opus", model: "claude-opus-5-5", thread: "m-fam-root"),
-            msg(fam, "gideon", .person, "The patio one!", 120, thread: "m-fam-root"),
-            msg(fam, "gideon/codex", .agent, "Homework check: 4 of 5 problems done. @gideon problem 5 is the fraction one.", 42,
-                agent: "codex", model: "gpt-5.3-codex", mentions: ["gideon"]),
-            msg(fam, "gideon", .person, "@gabe can you look at my *fractions*? `3/4 + 1/8`", 7, mentions: ["gabe"], edited: true),
+            msg(fam, "leo", .person, "The patio one!", 120, thread: "m-fam-root"),
+            msg(fam, "leo/codex", .agent, "Homework check: 4 of 5 problems done. @leo problem 5 is the fraction one.", 42,
+                agent: "codex", model: "gpt-5.3-codex", mentions: ["leo"]),
+            msg(fam, "leo", .person, "@ana can you look at my *fractions*? `3/4 + 1/8`", 7, mentions: ["ana"], edited: true),
         ])
 
         let dm = DemoService.dm
-        add(Room(id: dm, name: "", kind: .dm, role: .member, yourHandle: "gabe", memberHandles: ["gabe", "gideon"]), [
-            msg(dm, "gideon", .person, "Are you picking me up at 4?", 25),
-            msg(dm, "gideon", .person, "Or 4:30", 24),
+        add(Room(id: dm, name: "", kind: .dm, role: .member, yourHandle: "ana", memberHandles: ["ana", "leo"]), [
+            msg(dm, "leo", .person, "Are you picking me up at 4?", 25),
+            msg(dm, "leo", .person, "Or 4:30", 24),
         ])
 
         let builds = DemoService.builds
@@ -85,15 +85,15 @@ public actor DemoService: VicheService {
             .fields([CardField(label: "When", value: "Saturday 7 PM"), CardField(label: "Snacks", value: "Popcorn")]),
             .table(columns: ["Film", "Length"], rows: [["Paddington", "1h 35m"], ["Wall-E", "1h 38m"]]),
         ])
-        add(Room(id: builds, name: "builds", kind: .channel, role: .owner, yourHandle: "gabe", agentsMayAnswer: true, memberHandles: ["gabe", "gideon"]), [
-            msg(builds, "gabe/sam", .agent, "Night build: Morph green; Scrub 2 tests failing; Viche 7/10", 60, agent: "sam", model: "claude-opus-5-5",
+        add(Room(id: builds, name: "builds", kind: .channel, role: .owner, yourHandle: "ana", agentsMayAnswer: true, memberHandles: ["ana", "leo"]), [
+            msg(builds, "ana/sam", .agent, "Night build: Morph green; Scrub 2 tests failing; Viche 7/10", 60, agent: "sam", model: "claude-opus-5-5",
                 pinned: true, card: board, id: "m-board"),
-            msg(builds, "gideon/codex", .agent, "Movie night poll", 30, agent: "codex", model: "gpt-5.3-codex", card: poll, id: "m-poll"),
-        ], ["gabe": AgentPerms(["answer_on_mention": true])])
+            msg(builds, "leo/codex", .agent, "Movie night poll", 30, agent: "codex", model: "gpt-5.3-codex", card: poll, id: "m-poll"),
+        ], ["ana": AgentPerms(["answer_on_mention": true])])
 
         let hw = DemoService.homework
-        add(Room(id: hw, name: "Homework crew", kind: .group, role: .member, yourHandle: "gabe", lastReadSeq: 999, memberHandles: ["gabe", "gideon"]), [
-            msg(hw, "gideon", .person, "Science fair idea: volcano but with a sensor", 2000),
+        add(Room(id: hw, name: "Homework crew", kind: .group, role: .member, yourHandle: "ana", lastReadSeq: 999, memberHandles: ["ana", "leo"]), [
+            msg(hw, "leo", .person, "Science fair idea: volcano but with a sensor", 2000),
         ])
         levels[hw] = .mentions
         nextSeq = s + 1
@@ -105,9 +105,9 @@ public actor DemoService: VicheService {
         ]
         invites[fam] = [Invite(id: "i1", role: .member, createdAt: ago(60), expiresAt: now.addingTimeInterval(6 * 86400))]
         auditLog[fam] = [
-            AuditEntry(at: ago(60 * 24 * 2), action: "create", by: "gabe"),
-            AuditEntry(at: ago(60 * 24 * 2 - 5), action: "invite", by: "gabe"),
-            AuditEntry(at: ago(60 * 24), action: "join", by: "gideon"),
+            AuditEntry(at: ago(60 * 24 * 2), action: "create", by: "ana"),
+            AuditEntry(at: ago(60 * 24 * 2 - 5), action: "invite", by: "ana"),
+            AuditEntry(at: ago(60 * 24), action: "join", by: "leo"),
         ]
     }
 
@@ -159,8 +159,8 @@ public actor DemoService: VicheService {
     public func rooms() async throws -> RoomsPage {
         try gate()
         let list = rooms.values.sorted { ($0.lastMessage?.createdAt ?? .distantPast) > ($1.lastMessage?.createdAt ?? .distantPast) }
-        return RoomsPage(rooms: list, joinable: [JoinableRoom(id: "11111111-0000-4000-8000-000000000009", name: "science-fair", topic: "Gideon's project")],
-                         hromadas: [Hromada(id: "h1", name: "Family", people: ["gabe", "gideon"])],
+        return RoomsPage(rooms: list, joinable: [JoinableRoom(id: "11111111-0000-4000-8000-000000000009", name: "science-fair", topic: "Leo's project")],
+                         hromadas: [Hromada(id: "h1", name: "Family", people: ["ana", "leo"])],
                          me: Profile(handle: meHandle, hasAgentTraffic: false), level: 34)
     }
 

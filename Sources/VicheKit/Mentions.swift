@@ -1,6 +1,6 @@
 import Foundation
 
-/// @mentions: "@gideon" (a person) and "@gideon/codex" (one of anyone's agents).
+/// @mentions: "@leo" (a person) and "@leo/codex" (one of anyone's agents).
 public enum Mentions {
     static let pattern = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])@([a-z0-9][a-z0-9_-]{0,23}(?:/[a-z0-9][a-z0-9._-]{0,31})?)", options: [])
 
@@ -10,7 +10,7 @@ public enum Mentions {
         var out: [String] = []
         for m in pattern.matches(in: body, range: NSRange(location: 0, length: ns.length)) {
             var h = ns.substring(with: m.range(at: 1))
-            while h.hasSuffix(".") { h.removeLast() } // "@gabe." at the end of a sentence
+            while h.hasSuffix(".") { h.removeLast() } // "@ana." at the end of a sentence
             if !out.contains(h) { out.append(h) }
             if out.count == 20 { break }
         }
@@ -38,7 +38,7 @@ public enum Mentions {
             if q.isEmpty { return p.kind == .person ? 0 : 1 }
             if h == q { return -1 }
             if h.hasPrefix(q) { return p.kind == .person ? 0 : 1 }
-            // "codex" finds "gideon/codex"; "opus" finds "gabe/opus"
+            // "codex" finds "leo/codex"; "opus" finds "ana/opus"
             if let agent = h.split(separator: "/").last, h.contains("/"), agent.hasPrefix(q) { return 2 }
             if (p.agentClaimed?.lowercased().hasPrefix(q) ?? false) { return 3 }
             return nil

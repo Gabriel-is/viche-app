@@ -138,6 +138,7 @@ public final class VicheStore {
             // (the contract's rule); signIn wipes them if someone else does.
             if secure != nil && phase != .signedOut {
                 stopLive(); secure?.clear(); phase = .signedOut
+                writeWidgets() // the widgets stop showing previews too
                 if let t = UserDefaults.standard.string(forKey: Self.apnsTokenKey) {
                     UserDefaults.standard.set(t, forKey: Self.staleTokenKey)
                     UserDefaults.standard.removeObject(forKey: Self.apnsTokenKey)
@@ -499,7 +500,7 @@ public final class VicheStore {
     func writeWidgets() {
         var snap = WidgetSnapshot.make(rooms: rooms, pinned: pins, signedIn: phase != .signedOut, settingUp: phase == .settingUp)
         // Keep pinned cards from rooms not opened this launch.
-        if let old = local.read(WidgetSnapshot.file, as: WidgetSnapshot.self) {
+        if snap.signedIn, let old = local.read(WidgetSnapshot.file, as: WidgetSnapshot.self) {
             let have = Set(snap.pinnedCards.map(\.messageId))
             snap.pinnedCards += old.pinnedCards.filter { c in !have.contains(c.messageId) && pins[c.roomId] == nil && rooms.contains { $0.id == c.roomId } }
             snap.pendingReads = old.pendingReads.filter { id, seq in (room(id)?.lastReadSeq ?? 0) < seq }

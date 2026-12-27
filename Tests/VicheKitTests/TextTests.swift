@@ -3,35 +3,35 @@ import XCTest
 
 final class MentionTests: XCTestCase {
     func testParse() {
-        XCTAssertEqual(Mentions.parse("hi @gideon and @gabe/opus, also @gideon."), ["gideon", "gabe/opus"])
+        XCTAssertEqual(Mentions.parse("hi @leo and @ana/opus, also @leo."), ["leo", "ana/opus"])
         XCTAssertEqual(Mentions.parse("mail me at a@b.com"), [], "an email address is not a mention")
-        XCTAssertEqual(Mentions.parse("end @gabe."), ["gabe"])
+        XCTAssertEqual(Mentions.parse("end @ana."), ["ana"])
     }
 
     func testActiveQuery() {
         XCTAssertEqual(Mentions.activeQuery(in: "hey @gi"), "gi")
         XCTAssertEqual(Mentions.activeQuery(in: "@"), "")
-        XCTAssertEqual(Mentions.activeQuery(in: "hey @gideon/co"), "gideon/co")
-        XCTAssertNil(Mentions.activeQuery(in: "hey @gideon "))
+        XCTAssertEqual(Mentions.activeQuery(in: "hey @leo/co"), "leo/co")
+        XCTAssertNil(Mentions.activeQuery(in: "hey @leo "))
         XCTAssertNil(Mentions.activeQuery(in: "a@b"))
         XCTAssertNil(Mentions.activeQuery(in: "no mention"))
     }
 
     let people = [
-        Participant(handle: "gabe", kind: .person), Participant(handle: "gideon", kind: .person),
-        Participant(handle: "gabe/opus", kind: .agent, agentClaimed: "opus"), Participant(handle: "gideon/codex", kind: .agent, agentClaimed: "codex"),
+        Participant(handle: "ana", kind: .person), Participant(handle: "leo", kind: .person),
+        Participant(handle: "ana/opus", kind: .agent, agentClaimed: "opus"), Participant(handle: "leo/codex", kind: .agent, agentClaimed: "codex"),
     ]
 
     func testSuggestionsIncludeAnyonesAgents() {
-        XCTAssertEqual(Mentions.suggestions(for: "gi", among: people).map(\.handle), ["gideon", "gideon/codex"])
-        XCTAssertEqual(Mentions.suggestions(for: "codex", among: people).map(\.handle), ["gideon/codex"], "an agent is found by its own name")
-        XCTAssertEqual(Mentions.suggestions(for: "opus", among: people).map(\.handle), ["gabe/opus"])
+        XCTAssertEqual(Mentions.suggestions(for: "le", among: people).map(\.handle), ["leo", "leo/codex"])
+        XCTAssertEqual(Mentions.suggestions(for: "codex", among: people).map(\.handle), ["leo/codex"], "an agent is found by its own name")
+        XCTAssertEqual(Mentions.suggestions(for: "opus", among: people).map(\.handle), ["ana/opus"])
         XCTAssertEqual(Mentions.suggestions(for: "", among: people).first?.kind, .person, "people first")
         XCTAssertEqual(Mentions.suggestions(for: "zz", among: people), [])
     }
 
     func testComplete() {
-        XCTAssertEqual(Mentions.complete("ask @co", with: "gideon/codex"), "ask @gideon/codex ")
+        XCTAssertEqual(Mentions.complete("ask @co", with: "leo/codex"), "ask @leo/codex ")
     }
 }
 
@@ -147,7 +147,7 @@ final class CardTests: XCTestCase {
     }
 
     func testAuditSentences() {
-        XCTAssertEqual(AuditEntry(at: Date(), action: "revoke", by: "gabe", target: "gideon").sentence, "gabe removed gideon")
-        XCTAssertEqual(AuditEntry(at: Date(), action: "join", by: "gideon").sentence, "gideon joined")
+        XCTAssertEqual(AuditEntry(at: Date(), action: "revoke", by: "ana", target: "leo").sentence, "ana removed leo")
+        XCTAssertEqual(AuditEntry(at: Date(), action: "join", by: "leo").sentence, "leo joined")
     }
 }

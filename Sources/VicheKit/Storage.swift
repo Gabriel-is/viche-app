@@ -239,6 +239,8 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     }
 
     public static func make(rooms: [Room], pinned: [String: [Message]], signedIn: Bool, settingUp: Bool) -> WidgetSnapshot {
+        // Signed out: nothing of the last person's conversations stays on the widgets.
+        guard signedIn else { return WidgetSnapshot(signedIn: false) }
         let lines = rooms.filter { !$0.archived }.map { r in
             RoomLine(id: r.id, title: r.title, kind: r.kind, unread: r.unread, mentions: r.mentionsUnread, muted: r.muted,
                      lastAuthor: r.lastMessage?.authorHandle, lastAuthorKind: r.lastMessage?.authorKind,

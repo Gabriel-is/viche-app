@@ -154,7 +154,10 @@ public struct AuthClient: Sendable {
     }
 
     public func signOut(_ session: AuthSession) async {
-        var req = URLRequest(url: baseURL.appendingPathComponent("auth/v1/logout"))
+        // scope=local: sign out this device only, not every browser and device.
+        var comps = URLComponents(url: baseURL.appendingPathComponent("auth/v1/logout"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "scope", value: "local")]
+        var req = URLRequest(url: comps.url!)
         req.httpMethod = "POST"
         req.setValue(apiKey, forHTTPHeaderField: "apikey")
         req.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")

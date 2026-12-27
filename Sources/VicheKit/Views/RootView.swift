@@ -24,6 +24,8 @@ public struct RootView: View {
         .modifier(Themed(theme))
         .task { if store.phase != .signedOut { await store.refresh(); store.startLive() } }
         .onChange(of: scenePhase) { _, new in
+            // The web app's rhythm: 2 s when in front, 5 s when not focused; push when in the background.
+            store.pollSeconds = new == .active ? 2 : 5
             if new == .active { Task { await store.refresh(); store.startLive() } } else if new == .background { store.stopLive() }
         }
         .onChange(of: store.phase) { _, new in if new == .ready { store.startLive() } }
