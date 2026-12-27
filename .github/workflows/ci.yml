@@ -19,15 +19,15 @@ permissions:
 
 jobs:
   mac:
-    name: Mac tests
+    name: Mac and iPhone tests
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: xcodegen
         run: brew install xcodegen
       - name: Mac logic + screenshot tests (no host app)
-        run: KEEP_BUILD=1 scripts/test-mac.sh "$RUNNER_TEMP/shots"
+        run: scripts/test-mac.sh "$RUNNER_TEMP/shots"
       # Ad-hoc signed without the restricted entitlements (push, keychain
       # group), which need Gabe's team and profile.
       - name: Mac UI tests (on the runner only; never on a dev Mac)
@@ -37,39 +37,21 @@ jobs:
             -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS= \
             >logs/test-mac-ui.log 2>&1 || { tail -60 logs/test-mac-ui.log; exit 1; }
           grep -E "Executed|\*\* TEST" logs/test-mac-ui.log | tail -3
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: mac-ui-log
-          path: logs/
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mac-shots
-          path: ${{ runner.temp }}/shots
-          if-no-files-found: ignore
-
-  ios:
-    name: iPhone tests
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - name: xcodegen
-        run: brew install xcodegen
-      - name: Unit + UI tests in a throwaway simulator
+      # One macOS runner does everything, one after another: hosted macOS
+      # runners are scarce, and a second job often isn't picked up at all.
+      - name: iPhone unit + UI tests in a throwaway simulator
         run: scripts/test-ios.sh "$RUNNER_TEMP/shots"
       - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: iphone-shots
-          path: ${{ runner.temp }}/shots
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: ios-log
+          name: test-logs
           path: logs/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
 
   secrets:
     name: Secret scan

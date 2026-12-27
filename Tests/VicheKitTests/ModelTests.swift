@@ -63,6 +63,28 @@ final class ModelTests: XCTestCase {
         XCTAssertNil(page.messages[1].card)
     }
 
+    /// What my2b.ai's shapeMessage2 actually sends (functions/lib/rooms-v2.js).
+    func testTheServersMessageShape() throws {
+        let m: Message = try decode("""
+        {"id":"r","seq":3,"from":"gabe","kind":"person","body":"plan","mentions":[],"hop":0,"at":"2026-12-27T10:00:00Z",
+         "reply_count":4,"last_reply_at":"2026-12-27T11:00:00Z","thread_closed":true,"pinned":true,"pinned_at":"2026-12-27T10:05:00Z","pinned_by":"gabe"}
+        """)
+        XCTAssertTrue(m.threadClosed, "thread_closed: true closes the thread")
+        XCTAssertTrue(m.pinned)
+        XCTAssertEqual(m.replyCount, 4)
+    }
+
+    func testNotifyDefaultApplies() throws {
+        let p: NotifyPrefs = try decode(#"{"configured":true,"public_key":"x","devices":[],"default":"mentions","rooms":{"r1":"all"}}"#)
+        XCTAssertEqual(p.level("r1"), .all)
+        XCTAssertEqual(p.level("other"), .mentions, "rooms without a choice follow the default")
+    }
+
+    func testTrafficIssueSince() throws {
+        let i: TrafficIssue = try decode(#"{"kind":"unacked","message_id":"m","session":"s","since":"2026-12-27T10:00:00Z","note":"n"}"#)
+        XCTAssertNotNil(i.at)
+    }
+
     func testCardsOnlyFromAgents() throws {
         let json = #"{"id":"a","seq":1,"from":"gabe","body":"x","at":"2026-12-27T10:00:00Z","kind":"%@","handle":"gabe/x","card":{"v":1,"blocks":[{"type":"divider"}]}}"#
         let agent: Message = try decode(json.replacingOccurrences(of: "%@", with: "agent"))

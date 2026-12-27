@@ -96,6 +96,8 @@ public enum PushEnvironment: String, Codable, Sendable { case sandbox, productio
 public protocol VicheService: Sendable {
     func rooms() async throws -> RoomsPage
     func messages(room: String, sinceSeq: Int?, limit: Int) async throws -> MessagePage
+    /// Older history: the page before `beforeSeq`.
+    func messages(room: String, beforeSeq: Int, limit: Int) async throws -> MessagePage
     func thread(room: String, root: String) async throws -> [Message]
     func send(room: String, body: String, clientMsgID: String, threadRoot: String?, alsoToChannel: Bool) async throws -> SendResult
     func edit(room: String, message: String, body: String) async throws
@@ -105,12 +107,13 @@ public protocol VicheService: Sendable {
     func pins(room: String) async throws -> [Message]
     func members(room: String) async throws -> Members
     func openDM(handle: String) async throws -> String
-    func createRoom(kind: RoomKind, name: String?, members: [String]) async throws -> String
+    /// `handle` is your name in it (032 servers need it); `isPrivate` for a channel only its members see.
+    func createRoom(kind: RoomKind, name: String?, members: [String], isPrivate: Bool, handle: String, level: Int) async throws -> String
     func join(room: String) async throws
     func reads() async throws -> [String: Int]
     func markRead(room: String, seq: Int) async throws
     /// Per-room notification levels (shared with the web app's push choices).
-    func notifyLevels() async throws -> [String: NotifyLevel]
+    func notifyPrefs() async throws -> NotifyPrefs
     func setNotify(room: String, level: NotifyLevel) async throws
     func setAgentsMayAnswer(room: String, on: Bool) async throws
     func search(query: String, room: String?) async throws -> [SearchHit]

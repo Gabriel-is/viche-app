@@ -125,7 +125,6 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     struct HitsBody: Decodable { var hits: Lossy<SearchHit> }
     struct TokensBody: Decodable { var tokens: Lossy<AccessToken> }
     struct ReadsBody: Codable { var reads: [String: Int] }
-    struct PushBody: Decodable { var rooms: [String: NotifyLevel]? }
     struct Created: Decodable { var roomId: String }
 
     public func rooms() async throws -> RoomsPage { try await request("GET", "rooms") }
@@ -133,6 +132,13 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     public func messages(room: String, sinceSeq: Int?, limit: Int) async throws -> MessagePage {
         var page = try await request("GET", path("rooms", room, "messages"),
                                      query: ["since": sinceSeq.map(String.init), "limit": String(min(max(limit, 1), 100))], as: MessagePage.self)
+        for i in page.messages.indices { page.messages[i].roomId = room }
+        return page
+    }
+
+    public func messages(room: String, beforeSeq: Int, limit: Int) async throws -> MessagePage {
+        var page = try await request("GET", path("rooms", room, "messages"),
+                                     query: ["before": String(beforeSeq), "limit": String(min(max(limit, 1), 100))], as: MessagePage.self)
         for i in page.messages.indices { page.messages[i].roomId = room }
         return page
     }
@@ -179,10 +185,16 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     }
 
     struct CreateBody: Encodable { var kind: RoomKind; var visibility: String; var name: String?; var members: [String] }
+    struct CreateBody32: Encodable { var name: String; var handle: String }
 
-    public func createRoom(kind: RoomKind, name: String?, members: [String]) async throws -> String {
-        try await request("POST", "rooms", body: CreateBody(kind: kind, visibility: kind == .channel ? "public" : "private", name: name, members: members),
-                          as: Created.self).roomId
+    public func createRoom(kind: RoomKind, name: String?, members: [String], isPrivate: Bool, handle: String, level: Int) async throws -> String {
+        if level < 33 {
+            // 032: channels only, { name, handle }.
+            guard kind == .channel, let name else { throw VicheError.notUpgraded }
+            return try await request("POST", "rooms", body: CreateBody32(name: name, handle: handle), as: Created.self).roomId
+        }
+        let visibility = kind == .channel && !isPrivate ? "public" : "private"
+        return try await request("POST", "rooms", body: CreateBody(kind: kind, visibility: visibility, name: name, members: members), as: Created.self).roomId
     }
 
     public func join(room: String) async throws {
@@ -197,8 +209,8 @@ public final class HTTPService: VicheService, @unchecked Sendable {
         _ = try await request("PUT", path("rooms", "reads"), body: ReadsBody(reads: [room: seq]), as: Empty.self)
     }
 
-    public func notifyLevels() async throws -> [String: NotifyLevel] {
-        try await request("GET", path("rooms", "push"), as: PushBody.self).rooms ?? [:]
+    public func notifyPrefs() async throws -> NotifyPrefs {
+        try await request("GET", path("rooms", "push"))
     }
 
     public func setNotify(room: String, level: NotifyLevel) async throws {

@@ -8,6 +8,8 @@ public struct RoomView: View {
     @State var editing: Message?
     @State var showInfo = false
     @State var showPins = false
+    @State var noMoreOlder = false
+    @State var loadingEarlier = false
 
     public init(store: VicheStore, roomID: String, threadRoot: Binding<ThreadRef?>) {
         self.store = store; self.roomID = roomID; _threadRoot = threadRoot
@@ -21,6 +23,15 @@ public struct RoomView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if list.count >= 50 && !noMoreOlder {
+                        Button(loadingEarlier ? "Loading…" : "Show earlier messages") {
+                            loadingEarlier = true
+                            Task { noMoreOlder = !(await store.loadEarlier(room: roomID)); loadingEarlier = false }
+                        }
+                        .font(VFont.meta).frame(maxWidth: .infinity, minHeight: 44)
+                        .disabled(loadingEarlier)
+                        .accessibilityIdentifier("history.earlier")
+                    }
                     if let r = room, list.isEmpty && pending.isEmpty {
                         Text(r.kind == .dm ? "This is the start of your conversation with \(r.title)." : "This is the start of \(r.title).")
                             .font(VFont.meta).foregroundStyle(p.tertiary).padding(20)
@@ -148,6 +159,7 @@ struct MessageRow: View {
     var onThread: () -> Void = {}
     var onEdit: () -> Void = {}
     @State var hovering = false
+    @State var confirmDelete = false
 
     static let quickReactions = ["👍", "❤️", "😂", "🎉", "👀", "✅"]
 
@@ -211,6 +223,10 @@ struct MessageRow: View {
         }
         .contentShape(Rectangle())
         .contextMenu { if !message.deleted { menu } }
+        // Deleting redacts for good, for everyone, so it asks once.
+        .confirmationDialog("Delete this message for everyone?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { Task { await store.delete(message) } }
+        } message: { Text("This can't be undone.") }
         #if os(macOS)
         .onHover { hovering = $0 }
         .overlay(alignment: .topTrailing) { if hovering && !message.deleted { hoverBar } }
@@ -228,7 +244,7 @@ struct MessageRow: View {
         Button { Task { await store.togglePin(message) } } label: { Label(message.pinned ? "Unpin" : "Pin", systemImage: message.pinned ? "pin.slash" : "pin") }
         if mine && message.card == nil {
             Button { onEdit() } label: { Label("Edit", systemImage: "pencil") }
-            Button(role: .destructive) { Task { await store.delete(message) } } label: { Label("Delete", systemImage: "trash") }
+            Button(role: .destructive) { confirmDelete = true } label: { Label("Delete", systemImage: "trash") }
         }
     }
 

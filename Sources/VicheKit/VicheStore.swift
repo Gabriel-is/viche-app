@@ -166,10 +166,10 @@ public final class VicheStore {
     public func refresh() async {
         do {
             async let pageCall = service.rooms()
-            async let levelsCall = service.notifyLevels()
+            async let prefsCall = service.notifyPrefs()
             let page = try await pageCall
-            let levels = (try? await levelsCall) ?? [:]
-            apply(page, levels: levels)
+            let prefs = try? await prefsCall
+            apply(page, prefs: prefs)
             offline = false
             await retryStaleUnregister() // before .ready starts push registration
             if phase != .ready { phase = .ready }
@@ -181,9 +181,9 @@ public final class VicheStore {
         } catch { handle(error) }
     }
 
-    func apply(_ page: RoomsPage, levels: [String: NotifyLevel]? = nil) {
+    func apply(_ page: RoomsPage, prefs: NotifyPrefs? = nil) {
         let old = Dictionary(rooms.map { ($0.id, $0.notify) }, uniquingKeysWith: { a, _ in a })
-        rooms = page.rooms.map { r in var r = r; r.notify = levels?[r.id] ?? old[r.id] ?? .all; return r }
+        rooms = page.rooms.map { r in var r = r; r.notify = prefs?.level(r.id) ?? old[r.id] ?? .all; return r }
         joinable = page.joinable
         hromadas = page.hromadas
         level = page.level
@@ -231,6 +231,17 @@ public final class VicheStore {
             if offline { offline = false; await flushOutbox() }
             if visibleRoom == id { markVisibleRead() }
         } catch { handle(error) }
+    }
+
+    /// Older history, above what's loaded. Returns false when there is no more.
+    @discardableResult
+    public func loadEarlier(room id: String) async -> Bool {
+        guard let first = messages[id]?.map(\.seq).min() else { return false }
+        do {
+            let page = try await service.messages(room: id, beforeSeq: first, limit: 50)
+            merge(page.messages, into: id)
+            return page.more || page.messages.count == 50
+        } catch { handle(error); return false }
     }
 
     /// Re-read the latest page: edits, reactions, pins and reply counts don't move seq.
@@ -361,11 +372,12 @@ public final class VicheStore {
         do { return try await service.search(query: q, room: room) } catch { handle(error); return [] }
     }
 
-    public func startConversation(kind: RoomKind, name: String?, handles: [String]) async -> Room? {
+    public func startConversation(kind: RoomKind, name: String?, handles: [String], isPrivate: Bool = false) async -> Room? {
         do {
             let id = kind == .dm && handles.count == 1
                 ? try await service.openDM(handle: handles[0])
-                : try await service.createRoom(kind: kind == .dm ? .group : kind, name: name, members: handles)
+                : try await service.createRoom(kind: kind == .dm ? .group : kind, name: name, members: handles, isPrivate: isPrivate,
+                                               handle: profile?.handle ?? "", level: level)
             await refresh()
             return room(id)
         } catch { handle(error); return nil }

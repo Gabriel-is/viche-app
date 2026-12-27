@@ -91,6 +91,24 @@ final class HTTPServiceTests: XCTestCase {
         XCTAssertEqual((push["rooms"] as? [String: String])?["r"], "mentions")
     }
 
+    func testOlderHistoryAndRoomCreationShapes() async throws {
+        StubProtocol.reset([
+            .init(status: 200, body: #"{"room":"r","messages":[],"next_since":0}"#),
+            .init(status: 201, body: #"{"created":true,"room_id":"n1","kind":"channel"}"#),
+            .init(status: 201, body: #"{"created":true,"room_id":"n2","kind":"channel"}"#),
+        ])
+        let (svc, _) = service()
+        _ = try await svc.messages(room: "r", beforeSeq: 40, limit: 50)
+        XCTAssertTrue(StubProtocol.requests[0].url!.query!.contains("before=40"))
+        _ = try await svc.createRoom(kind: .channel, name: "trips", members: [], isPrivate: true, handle: "gabe", level: 34)
+        let a = try JSONSerialization.jsonObject(with: StubProtocol.bodies[1]) as! [String: Any]
+        XCTAssertEqual(a["visibility"] as? String, "private")
+        _ = try await svc.createRoom(kind: .channel, name: "trips", members: [], isPrivate: false, handle: "gabe", level: 32)
+        let b = try JSONSerialization.jsonObject(with: StubProtocol.bodies[2]) as! [String: Any]
+        XCTAssertEqual(b["handle"] as? String, "gabe", "a 032 server takes { name, handle }")
+        XCTAssertNil(b["kind"])
+    }
+
     func testCardTapBody() async throws {
         StubProtocol.reset([.init(status: 201, body: #"{"tapped":true,"seq":1,"action_id":"todo:push","value":"done","by":"gabe"}"#)])
         let (svc, _) = service()

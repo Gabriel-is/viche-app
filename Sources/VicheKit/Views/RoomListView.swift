@@ -177,20 +177,26 @@ struct NewConversationView: View {
     @State var kind: RoomKind = .dm
     @State var name = ""
     @State var picked: Set<String> = []
+    @State var isPrivate = false
 
     var people: [String] { store.people }
 
     var body: some View {
         NavigationStack {
             Form {
-                Picker("Kind", selection: $kind) {
-                    Text("Direct message").tag(RoomKind.dm)
-                    Text("Group").tag(RoomKind.group)
-                    Text("Channel").tag(RoomKind.channel)
+                if store.level >= 33 {
+                    Picker("Kind", selection: $kind) {
+                        Text("Direct message").tag(RoomKind.dm)
+                        Text("Group").tag(RoomKind.group)
+                        Text("Channel").tag(RoomKind.channel)
+                    }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
                 if kind != .dm {
                     TextField(kind == .channel ? "Channel name" : "Group name (optional)", text: $name)
+                }
+                if kind == .channel && store.level >= 33 {
+                    Toggle("Private (only the people you add)", isOn: $isPrivate)
                 }
                 Section("People") {
                     ForEach(people, id: \.self) { handle in
@@ -210,13 +216,14 @@ struct NewConversationView: View {
             .scrollContentBackground(.hidden)
             .background(PageBackground())
             .navigationTitle("New conversation")
+            .onAppear { if store.level < 33 { kind = .channel } }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start") {
                         Task {
                             let n = name.trimmingCharacters(in: .whitespaces)
-                            if let r = await store.startConversation(kind: kind, name: n.isEmpty ? nil : n, handles: Array(picked)) { opened(r) }
+                            if let r = await store.startConversation(kind: kind, name: n.isEmpty ? nil : n, handles: Array(picked), isPrivate: isPrivate) { opened(r) }
                             dismiss()
                         }
                     }

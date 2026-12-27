@@ -44,6 +44,19 @@ public enum NotifyLevel: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// This person's notification choices (GET /api/rooms/push): a default and per-room levels.
+public struct NotifyPrefs: Codable, Sendable, Equatable {
+    public var `default`: NotifyLevel
+    public var rooms: [String: NotifyLevel]
+    public init(default d: NotifyLevel = .all, rooms: [String: NotifyLevel] = [:]) { self.default = d; self.rooms = rooms }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.default = (try? c.decodeIfPresent(NotifyLevel.self, forKey: .default)) ?? .all
+        rooms = (try? c.decodeIfPresent([String: NotifyLevel].self, forKey: .rooms)) ?? [:]
+    }
+    public func level(_ room: String) -> NotifyLevel { rooms[room] ?? self.default }
+}
+
 /// `last` in GET /api/rooms.
 public struct MessagePreview: Codable, Hashable, Sendable {
     public var seq: Int
@@ -199,7 +212,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, roomId, seq, person = "from", agentHandle = "handle", authorKind = "kind", agentClaimed, modelClaimed, system,
              body, mentions, mentionsYou, replyTo, threadRoot, alsoInChannel, replyCount, lastReplyAt, threadClosedAt, hop,
-             createdAt = "at", editedAt, deleted = "redacted", pinned, pinnedAt, reactions, card, cardRev
+             createdAt = "at", editedAt, deleted = "redacted", pinned, pinnedAt, reactions, card, cardRev, threadClosed
     }
 
     public init(id: String, roomId: String, seq: Int, authorHandle: String, authorKind: AuthorKind,
@@ -239,7 +252,9 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
         alsoInChannel = try c.decodeIfPresent(Bool.self, forKey: .alsoInChannel) ?? false
         replyCount = try c.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
         lastReplyAt = try? c.decodeIfPresent(Date.self, forKey: .lastReplyAt)
-        threadClosedAt = try? c.decodeIfPresent(Date.self, forKey: .threadClosedAt)
+        // The contract says thread_closed_at; the server sends thread_closed: true. Read both.
+        threadClosedAt = (try? c.decodeIfPresent(Date.self, forKey: .threadClosedAt))
+            ?? ((try? c.decodeIfPresent(Bool.self, forKey: .threadClosed)) == true ? Date.distantPast : nil)
         hop = try c.decodeIfPresent(Int.self, forKey: .hop) ?? 0
         createdAt = (try? c.decodeIfPresent(Date.self, forKey: .createdAt)) ?? .distantPast
         editedAt = try? c.decodeIfPresent(Date.self, forKey: .editedAt)
@@ -483,6 +498,12 @@ public struct TrafficIssue: Codable, Hashable, Identifiable, Sendable {
     public var session: String?
     public var note: String
     public var id: String { "\(kind):\(messageId ?? ""):\(session ?? "")" }
+    enum CodingKeys: String, CodingKey { case kind, at, since, messageId, session, note }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind); try c.encodeIfPresent(at, forKey: .at); try c.encodeIfPresent(messageId, forKey: .messageId)
+        try c.encodeIfPresent(session, forKey: .session); try c.encode(note, forKey: .note)
+    }
 
     public init(kind: String, at: Date?, messageId: String?, session: String?, note: String) {
         self.kind = kind; self.at = at; self.messageId = messageId; self.session = session; self.note = note
@@ -491,7 +512,7 @@ public struct TrafficIssue: Codable, Hashable, Identifiable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decode(String.self, forKey: .kind)
-        at = (try? c.decodeIfPresent(Date.self, forKey: .at)) ?? nil
+        at = ((try? c.decodeIfPresent(Date.self, forKey: .at)) ?? nil) ?? ((try? c.decodeIfPresent(Date.self, forKey: .since)) ?? nil)
         messageId = try c.decodeIfPresent(String.self, forKey: .messageId)
         session = try c.decodeIfPresent(String.self, forKey: .session)
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? kind

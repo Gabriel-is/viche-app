@@ -50,7 +50,7 @@ up" screen, which checks again every minute.
 ## Push (APNs)
 
 Web push is my2b.ai's; native push is cloud-mcp's `viche-push` function
-(https://github.com/Gabriel-is/cloud-mcp/pull/87, migration 035). It
+(cloud-mcp branch `feat/viche-push`, https://github.com/Gabriel-is/cloud-mcp/tree/feat/viche-push, migration 035; its PR replaces the closed #87 and must merge and deploy before background push works). It
 follows the web's rules exactly: each person's levels from
 `settings/viche-push.json`, nobody is pushed a message they've already read
 (`settings/viche.json`), the author never.

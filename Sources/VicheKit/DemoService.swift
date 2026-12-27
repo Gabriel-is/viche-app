@@ -172,6 +172,13 @@ public actor DemoService: VicheService {
         return MessagePage(roomId: room, messages: page, nextSinceSeq: page.last?.seq ?? sinceSeq ?? 0, more: list.count > page.count)
     }
 
+    public func messages(room: String, beforeSeq: Int, limit: Int) async throws -> MessagePage {
+        try gate(); _ = try self.room(room)
+        let older = (messages[room] ?? []).filter { $0.inMainTimeline && $0.seq < beforeSeq }
+        let page = Array(older.suffix(limit))
+        return MessagePage(roomId: room, messages: page, nextSinceSeq: page.last?.seq ?? 0, more: older.count > page.count)
+    }
+
     public func thread(room: String, root: String) async throws -> [Message] {
         try gate()
         return (messages[room] ?? []).filter { $0.id == root || $0.threadRoot == root }
@@ -257,7 +264,7 @@ public actor DemoService: VicheService {
         return newRoom(kind: .dm, name: nil, members: [handle])
     }
 
-    public func createRoom(kind: RoomKind, name: String?, members: [String]) async throws -> String {
+    public func createRoom(kind: RoomKind, name: String?, members: [String], isPrivate: Bool, handle: String, level: Int) async throws -> String {
         try gate()
         return newRoom(kind: kind, name: name, members: members)
     }
@@ -286,7 +293,7 @@ public actor DemoService: VicheService {
         r.lastReadSeq = max(r.lastReadSeq, seq); rooms[room] = r; recount(room)
     }
 
-    public func notifyLevels() async throws -> [String: NotifyLevel] { try gate(); return levels }
+    public func notifyPrefs() async throws -> NotifyPrefs { try gate(); return NotifyPrefs(default: .all, rooms: levels) }
 
     public func setNotify(room: String, level: NotifyLevel) async throws {
         try gate(); levels[room] = level; recount(room)

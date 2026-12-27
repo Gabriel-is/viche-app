@@ -327,6 +327,17 @@ final class StoreTests: XCTestCase {
         XCTAssertNil(LocalStore(directory: dir).read(SendQueue.file, as: [PendingMessage].self)?.first)
     }
 
+    func testLoadEarlierHistory() async {
+        let (store, demo) = makeStore()
+        await store.refresh()
+        for i in 0..<70 { await demo.receive(room: DemoService.homework, from: "gideon", body: "note \(i)") }
+        await store.open(room: DemoService.homework)
+        XCTAssertEqual(store.timeline(room: DemoService.homework).count, 50)
+        let more = await store.loadEarlier(room: DemoService.homework)
+        XCTAssertEqual(store.timeline(room: DemoService.homework).count, 71)
+        XCTAssertFalse(more)
+    }
+
     func testSendingInAClosedThreadDoesNotReopenIt() async {
         let (store, _) = makeStore()
         await store.refresh()
