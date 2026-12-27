@@ -46,6 +46,17 @@ final class SafeTextTests: XCTestCase {
         XCTAssertEqual(links(SafeText.render("[x](tel:123)")), [])
     }
 
+    func testDisguisedLinksShowTheirRealHost() {
+        XCTAssertEqual(String(SafeText.render("[my2b docs](https://evil.example/login)").characters), "my2b docs (evil.example)")
+        XCTAssertEqual(String(SafeText.render("[my2b.ai/docs](https://my2b.ai/docs)").characters), "my2b.ai/docs", "honest links stay as they are")
+        XCTAssertEqual(String(SafeText.render("<https://my2b.ai>").characters), "https://my2b.ai")
+    }
+
+    func testDuplicateCardItemIdsAreDropped() throws {
+        let c = try VicheJSON.decoder().decode(Card.self, from: Data(#"{"blocks":[{"type":"buttons","id":"b","items":[{"id":"x","label":"A"},{"id":"x","label":"B"}]}]}"#.utf8))
+        if case .buttons(_, let items) = c.blocks[0] { XCTAssertEqual(items.map(\.label), ["A"]) } else { XCTFail() }
+    }
+
     func testNoImagesAndNoHTML() {
         let s = SafeText.render("![pic](https://evil.example/track.png) <b>bold</b> <script>x</script>")
         XCTAssertTrue(s.runs.allSatisfy { $0.imageURL == nil })

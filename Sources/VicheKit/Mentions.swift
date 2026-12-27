@@ -59,7 +59,8 @@ public enum Mentions {
 
 /// Message bodies are other people's data. They are shown as plain text with
 /// a small, safe subset of Markdown (bold, italic, code, strikethrough and
-/// https links that open in the browser). No images, no HTML, no web views,
+/// http(s) links that open in the browser, with the real host shown when the
+/// link text is something else). No images, no HTML, no web views,
 /// and no links to other schemes (javascript:, file:, viche:, tel: ...).
 public enum SafeText {
     public static let maxLength = 16384
@@ -75,6 +76,19 @@ public enum SafeText {
                 if !isSafeLink(url) { s[run.range].link = nil }
             }
             if run.imageURL != nil { s[run.range].imageURL = nil }
+        }
+        // A link whose text isn't its own address says where it really goes:
+        // "[my2b](https://evil.example)" shows as "my2b (evil.example)".
+        var disguised: [(Range<AttributedString.Index>, String)] = []
+        for (link, range) in s.runs[\.link] {
+            guard let url = link, let host = url.host?.lowercased() else { continue }
+            let text = String(s[range].characters).lowercased().trimmingCharacters(in: .whitespaces)
+            let bare = text.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+            let shown = bare.split(separator: "/").first.map(String.init) ?? bare
+            if shown != host && shown != "www." + host && "www." + shown != host { disguised.append((range, host)) }
+        }
+        for (range, host) in disguised.reversed() {
+            s.insert(AttributedString(" (\(host))"), at: range.upperBound)
         }
         return s
     }

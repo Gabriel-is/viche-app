@@ -79,6 +79,13 @@ public struct CardItem: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// Agents choose the item ids; a repeated id would make rows and taps
+/// misbehave, so later repeats are dropped.
+func uniqueItems(_ items: [CardItem]) -> [CardItem] {
+    var seen = Set<String>()
+    return items.filter { seen.insert($0.id).inserted }
+}
+
 public enum CardBlock: Codable, Hashable, Sendable {
     case text(String, style: String)
     case status(label: String, value: String, tone: CardTone)
@@ -104,15 +111,15 @@ public enum CardBlock: Codable, Hashable, Sendable {
         case "status":
             self = .status(label: str(.label, 120), value: str(.value, 200), tone: (try? c.decode(CardTone.self, forKey: .tone)) ?? .neutral)
         case "checklist":
-            self = .checklist(id: str(.id, 64), items: Array(((try? c.decode([CardItem].self, forKey: .items)) ?? []).prefix(50)),
+            self = .checklist(id: str(.id, 64), items: Array(uniqueItems((try? c.decode([CardItem].self, forKey: .items)) ?? []).prefix(50)),
                               editable: (try? c.decode(Bool.self, forKey: .editable)) ?? true)
         case "poll":
             self = .poll(id: str(.id, 64), question: str(.question, 300),
-                         options: Array(((try? c.decode([CardItem].self, forKey: .options)) ?? []).prefix(Card.maxOptions)),
+                         options: Array(uniqueItems((try? c.decode([CardItem].self, forKey: .options)) ?? []).prefix(Card.maxOptions)),
                          mine: try? c.decodeIfPresent(String.self, forKey: .mine),
                          closed: (try? c.decode(Bool.self, forKey: .closed)) ?? false)
         case "buttons":
-            self = .buttons(id: str(.id, 64), items: Array(((try? c.decode([CardItem].self, forKey: .items)) ?? []).prefix(Card.maxOptions)))
+            self = .buttons(id: str(.id, 64), items: Array(uniqueItems((try? c.decode([CardItem].self, forKey: .items)) ?? []).prefix(Card.maxOptions)))
         case "progress":
             let v = (try? c.decode(Double.self, forKey: .value)) ?? 0
             self = .progress(label: str(.label, 120), value: v.isFinite ? min(max(v, 0), 1) : 0,

@@ -56,8 +56,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.social-networking
         UILaunchScreen: {}
-        UIBackgroundModes: [remote-notification, fetch]
-        BGTaskSchedulerPermittedIdentifiers: [ai.my2b.viche.refresh]
+        UIBackgroundModes: [remote-notification]
         ITSAppUsesNonExemptEncryption: false
         VicheKeychainGroup: $(AppIdentifierPrefix)ai.my2b.viche.shared
         CFBundleURLTypes:

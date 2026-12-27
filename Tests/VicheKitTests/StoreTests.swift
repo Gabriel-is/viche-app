@@ -297,6 +297,41 @@ final class StoreTests: XCTestCase {
         XCTAssertTrue(page.sessions.contains { $0.level == .failing })
     }
 
+    func testSignOutDropsTheOutboxSoTheNextPersonSendsNothing() async throws {
+        let dir = tempDir()
+        let demo = DemoService()
+        let mem = MemoryStore(AuthSession(accessToken: "a", refreshToken: "r", expiresAt: .distantFuture, userID: "u1", email: nil))
+        let store = VicheStore(service: demo, local: LocalStore(directory: dir), secure: mem, auth: AuthClient(), signedIn: true)
+        await store.refresh()
+        await demo.setMode(.offline)
+        await store.send("private to the first person", room: dm)
+        XCTAssertEqual(store.outbox.count, 1)
+        await store.signOut()
+        XCTAssertTrue(store.outbox.isEmpty)
+        // Someone else signs in on the same device.
+        try mem.save(AuthSession(accessToken: "b", refreshToken: "r", expiresAt: .distantFuture, userID: "u2", email: nil))
+        await demo.setMode(.normal)
+        await store.refresh()
+        await store.flushOutbox()
+        let page = try await demo.messages(room: dm, sinceSeq: nil, limit: 100)
+        XCTAssertFalse(page.messages.contains { $0.body == "private to the first person" })
+        XCTAssertNil(LocalStore(directory: dir).read(SendQueue.file, as: [PendingMessage].self)?.first)
+    }
+
+    func testMessagesQueuedDuringAFlushStillGo() async throws {
+        let demo = DemoService()
+        let q = SendQueue(store: LocalStore(directory: tempDir()))
+        await q.enqueue(PendingMessage(roomId: dm, body: "first"))
+        async let r = q.flush(using: demo)
+        await q.enqueue(PendingMessage(roomId: dm, body: "second"))
+        _ = await r
+        _ = await q.flush(using: demo)
+        let left = await q.items
+        XCTAssertTrue(left.isEmpty)
+        let page = try await demo.messages(room: dm, sinceSeq: nil, limit: 100)
+        XCTAssertEqual(page.messages.suffix(2).map(\.body), ["first", "second"])
+    }
+
     func testSignOutForgetsEverything() async {
         let dir = tempDir()
         let mem = MemoryStore(AuthSession(accessToken: "a", refreshToken: "r", expiresAt: .distantFuture, userID: "u", email: nil))

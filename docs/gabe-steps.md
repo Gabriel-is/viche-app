@@ -18,6 +18,8 @@ group.ai.my2b.viche
 ```
 Click **Continue**, then **Register**.
 
+(The Mac app uses the same group through its provisioning profile, which Xcode makes in step 8. If a Mac build ever can't share data with its widgets, the app still works: it falls back to its own folder, and only the widgets go stale.)
+
 ## 3. Make the app's ID
 
 Open https://developer.apple.com/account/resources/identifiers/add/bundleId

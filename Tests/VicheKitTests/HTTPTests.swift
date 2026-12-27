@@ -108,6 +108,19 @@ final class HTTPServiceTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests[1].httpMethod, "PUT")
     }
 
+    func testA401FromThePushFunctionDoesNotEndTheSession() async throws {
+        StubProtocol.reset([
+            .init(status: 401, body: #"{"error":{"code":"unauthorized"}}"#),
+            .init(status: 200, body: #"{"access_token":"tok-2","refresh_token":"ref-2","expires_in":3600,"user":{"id":"u"}}"#),
+            .init(status: 401, body: #"{"error":{"code":"unauthorized"}}"#),
+        ])
+        let (svc, store) = service()
+        do { try await svc.setMuted(room: "r", muted: true); XCTFail() } catch let e as VicheError {
+            XCTAssertEqual(e, .server(status: 401, code: "push_unauthorized"))
+        }
+        XCTAssertNotNil(store.load(), "still signed in")
+    }
+
     func testPathPartsAreEscaped() async throws {
         StubProtocol.reset([.init(status: 200, body: "{}")])
         let (svc, _) = service()

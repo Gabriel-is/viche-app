@@ -14,8 +14,16 @@ public final class LocalStore: @unchecked Sendable {
 
     public static func shared() -> LocalStore {
         let fm = FileManager.default
+        // On the Mac this returns a folder even when the build isn't entitled
+        // to it, so check that it can really be written before using it.
         if let group = fm.containerURL(forSecurityApplicationGroupIdentifier: VicheConfig.appGroup) {
-            return LocalStore(directory: group.appendingPathComponent("Viche", isDirectory: true))
+            let dir = group.appendingPathComponent("Viche", isDirectory: true)
+            let probe = dir.appendingPathComponent(".probe")
+            if (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+               (try? Data().write(to: probe)) != nil {
+                try? fm.removeItem(at: probe)
+                return LocalStore(directory: dir)
+            }
         }
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
         return LocalStore(directory: base.appendingPathComponent("Viche", isDirectory: true))
@@ -125,14 +133,18 @@ public actor SendQueue {
         public var blocked: VicheError?
     }
 
-    /// Tries everything queued, oldest first. Stops at the first network
-    /// problem (everything after it would fail the same way).
+    /// Sign-out: drop everything queued (it belongs to the person leaving).
+    public func clear() { items = []; save() }
+
+    /// Tries everything queued, oldest first, including messages queued while
+    /// it runs. Stops at the first network problem (everything after it would
+    /// fail the same way).
     public func flush(using service: VicheService) async -> FlushResult {
         var result = FlushResult(sent: [], failed: [], blocked: nil)
         guard !flushing else { return result }
         flushing = true
         defer { flushing = false }
-        for p in items where p.state == .queued {
+        while let p = items.first(where: { $0.state == .queued }) {
             guard let i = items.firstIndex(where: { $0.id == p.id }) else { continue }
             items[i].state = .sending; items[i].attempts += 1; save()
             do {

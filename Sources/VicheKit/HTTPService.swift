@@ -94,6 +94,8 @@ public final class HTTPService: VicheService, @unchecked Sendable {
             }
             let err = VicheError.from(status: status, data: data, retryAfterHeader: http?.value(forHTTPHeaderField: "Retry-After"))
             if err == .unauthorized && attempt == 1 { continue } // refresh the token once
+            // The push function is deployed separately: its 401 must not end the session.
+            if err == .unauthorized && override == pushBase { throw VicheError.server(status: 401, code: "push_unauthorized") }
             throw err
         }
     }

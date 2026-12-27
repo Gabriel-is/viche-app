@@ -86,9 +86,19 @@ public final class VicheStore {
             try? await service.unregisterDevice(token: token)
         }
         if let secure, let auth, let s = secure.load() { await auth.signOut(s) }
+        await forget()
+    }
+
+    /// Forget everything this person had on the device: login, outbox (memory
+    /// and disk), drafts, cache, widgets. The next person starts clean.
+    func forget() async {
+        stopLive()
+        setupRetry?.cancel()
         secure?.clear()
+        await queue.clear()
         local.wipe()
-        rooms = []; messages = [:]; threads = [:]; members = [:]; profile = nil; outbox = []; drafts = Drafts(); cursor = nil
+        rooms = []; messages = [:]; threads = [:]; members = [:]; pins = [:]; directory = []
+        profile = nil; outbox = []; drafts = Drafts(); cursor = nil; visibleRoom = nil; visibleThread = nil
         phase = .signedOut
         writeWidgets()
         setBadge(0)
@@ -103,7 +113,8 @@ public final class VicheStore {
             phase = .settingUp
             scheduleSetupRetry()
         case .unauthorized:
-            if secure != nil { stopLive(); secure?.clear(); phase = .signedOut }
+            // The login is gone for good (a refresh was already tried): forget it all.
+            if secure != nil && phase != .signedOut { phase = .signedOut; Task { await forget() } }
         case .offline:
             offline = true
             if phase == .loading { phase = rooms.isEmpty ? .loading : .ready }
