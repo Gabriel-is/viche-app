@@ -163,6 +163,15 @@ final class HTTPServiceTests: XCTestCase {
         XCTAssertEqual(json["install_id"] as? String, "test-install-secret-0123456789-abcdef", "binds the device to this install")
     }
 
+    func testNoInstallSecretMeansNoRegistrationYet() async {
+        StubProtocol.reset([])
+        let store = MemoryStore(AuthSession(accessToken: "a", refreshToken: "r", expiresAt: .distantFuture, userID: "u", email: nil))
+        let svc = HTTPService(base: URL(string: "https://example.test/api")!, pushBase: URL(string: "https://example.test/functions/v1/viche-push")!,
+                              tokens: TokenProvider(store: store, auth: AuthClient()), urlSession: session, installID: { nil })
+        do { try await svc.registerDevice(token: "ab", platform: .ios, environment: .sandbox); XCTFail() } catch {}
+        XCTAssertTrue(StubProtocol.requests.isEmpty, "never sends a throwaway secret")
+    }
+
     func testTheWidgetNeverSpendsTheRefreshToken() async {
         StubProtocol.reset([.init(status: 401, body: #"{"error":{"code":"unauthorized"}}"#)])
         let store = MemoryStore(AuthSession(accessToken: "tok", refreshToken: "ref", expiresAt: Date().addingTimeInterval(3600), userID: "u", email: nil))

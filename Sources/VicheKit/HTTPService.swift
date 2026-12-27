@@ -60,10 +60,10 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     let pushBase: URL
     let tokens: TokenProvider
     let urlSession: URLSession
-    let installID: @Sendable () -> String
+    let installID: @Sendable () -> String?
 
     public init(base: URL = VicheConfig.apiBase, pushBase: URL = VicheConfig.pushBase, tokens: TokenProvider, urlSession: URLSession = .shared,
-                installID: @escaping @Sendable () -> String = { InstallIdentity.current() }) {
+                installID: @escaping @Sendable () -> String? = { InstallIdentity.current() }) {
         self.base = base; self.pushBase = pushBase; self.tokens = tokens; self.urlSession = urlSession; self.installID = installID
     }
 
@@ -230,7 +230,9 @@ public final class HTTPService: VicheService, @unchecked Sendable {
     struct DeviceBody: Encodable { var token: String; var platform: Platform; var environment: PushEnvironment; var bundleId: String; var installId: String }
 
     public func registerDevice(token: String, platform: Platform, environment: PushEnvironment) async throws {
-        _ = try await request("POST", "devices", body: DeviceBody(token: token, platform: platform, environment: environment, bundleId: VicheConfig.bundleID, installId: installID()),
+        // No install secret yet (Keychain locked): try again on the next launch.
+        guard let installID = installID() else { throw VicheError.offline }
+        _ = try await request("POST", "devices", body: DeviceBody(token: token, platform: platform, environment: environment, bundleId: VicheConfig.bundleID, installId: installID),
                               push: true, as: Empty.self)
     }
 

@@ -203,22 +203,22 @@ public actor TokenProvider {
 public enum InstallIdentity {
     static let service = "ai.my2b.viche.install"
 
-    public static func current() -> String {
+    /// nil when the Keychain can't be read right now (e.g. before first
+    /// unlock): registration waits rather than send a secret that would
+    /// change the install's mind.
+    public static func current() -> String? {
         switch read() {
         case .found(let v) where valid(v): return v
-        case .unavailable:
-            // The Keychain can't be read right now (e.g. before first unlock):
-            // never mint a new secret then, or the install would change its mind.
-            if let v = UserDefaults.standard.string(forKey: service), valid(v) { return v }
-            return make()
-        default: break
+        case .found: SecItemDelete(query() as CFDictionary) // an unusable stored value: replace it
+        case .unavailable: return nil
+        case .missing: break
         }
         let v = make()
         switch write(v) {
         case errSecSuccess: return v
         case errSecDuplicateItem:
             if case .found(let existing) = read(), valid(existing) { return existing }
-            return v
+            return nil
         default:
             // Builds without a usable Keychain (unsigned Mac builds): the secret
             // only binds the device to this install, so UserDefaults is enough.

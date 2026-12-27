@@ -89,7 +89,7 @@ final class InstallIdentityTests: XCTestCase {
     }
 
     func testInstallSecretIsStable() {
-        let a = InstallIdentity.current()
+        guard let a = InstallIdentity.current() else { return XCTFail("no install secret") }
         XCTAssertTrue(InstallIdentity.valid(a))
         XCTAssertEqual(InstallIdentity.current(), a, "the same install always sends the same secret")
     }
