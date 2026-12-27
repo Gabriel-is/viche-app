@@ -140,6 +140,9 @@ struct VicheApp: App {
         WindowGroup {
             RootView(store: AppModel.shared.store)
                 .frame(minWidth: 720, minHeight: 480)
+                .onChange(of: AppModel.shared.store.phase) { _, p in
+                    if p == .ready { AppModel.shared.askForNotifications { NSApplication.shared.registerForRemoteNotifications() } }
+                }
                 .task {
                     AppModel.shared.openDemoRoom()
                     if AppModel.shared.store.phase != .signedOut {

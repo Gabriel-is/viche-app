@@ -33,7 +33,7 @@ public enum VicheNotifications {
     #if canImport(UserNotifications)
     /// Reply inline and Mark read, on every Viche notification.
     public static func categories() -> Set<UNNotificationCategory> {
-        let reply = UNTextInputNotificationAction(identifier: replyAction, title: "Reply", options: [],
+        let reply = UNTextInputNotificationAction(identifier: replyAction, title: "Reply", options: [.authenticationRequired],
                                                   textInputButtonTitle: "Send", textInputPlaceholder: "Message")
         let read = UNNotificationAction(identifier: markReadAction, title: "Mark read", options: [])
         return [UNNotificationCategory(identifier: category, actions: [reply, read], intentIdentifiers: [], options: [])]

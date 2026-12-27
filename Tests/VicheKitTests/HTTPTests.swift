@@ -108,6 +108,16 @@ final class HTTPServiceTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests[1].httpMethod, "PUT")
     }
 
+    func testTheWidgetNeverSpendsTheRefreshToken() async {
+        StubProtocol.reset([.init(status: 401, body: #"{"error":{"code":"unauthorized"}}"#)])
+        let store = MemoryStore(AuthSession(accessToken: "tok", refreshToken: "ref", expiresAt: Date().addingTimeInterval(3600), userID: "u", email: nil))
+        let auth = AuthClient(baseURL: URL(string: "https://example.test")!, apiKey: "pk", urlSession: session)
+        let svc = HTTPService(base: URL(string: "https://example.test/functions/v1/viche")!, tokens: TokenProvider(store: store, auth: auth, mayRefresh: false), urlSession: session)
+        do { try await svc.markRead(room: "r", seq: 1); XCTFail() } catch {}
+        XCTAssertFalse(StubProtocol.requests.contains { $0.url?.path == "/auth/v1/token" }, "no refresh from the widget")
+        XCTAssertEqual(store.load()?.refreshToken, "ref")
+    }
+
     func testA401FromThePushFunctionDoesNotEndTheSession() async throws {
         StubProtocol.reset([
             .init(status: 401, body: #"{"error":{"code":"unauthorized"}}"#),

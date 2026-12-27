@@ -80,7 +80,12 @@ public final class KeychainStore: SecureStore, @unchecked Sendable {
 
     public func save(_ session: AuthSession) throws {
         let data = try JSONEncoder().encode(session)
-        clear()
+        // Update in place, so the widget never reads "no login" mid-save.
+        for g in [accessGroup, nil] {
+            let attrs: [String: Any] = [kSecValueData as String: data]
+            if SecItemUpdate(query(group: g) as CFDictionary, attrs as CFDictionary) == errSecSuccess { return }
+            if accessGroup == nil { break }
+        }
         var lastStatus = errSecSuccess
         for g in [accessGroup, nil] {
             var q = query(group: g)
@@ -161,13 +166,19 @@ public struct AuthClient: Sendable {
 public actor TokenProvider {
     let store: SecureStore
     let auth: AuthClient
+    let mayRefresh: Bool
     private var refreshing: Task<AuthSession, Error>?
 
-    public init(store: SecureStore, auth: AuthClient) { self.store = store; self.auth = auth }
+    /// mayRefresh false (the widget): use the login only while it is fresh,
+    /// never spend the single-use refresh token behind the app's back.
+    public init(store: SecureStore, auth: AuthClient, mayRefresh: Bool = true) {
+        self.store = store; self.auth = auth; self.mayRefresh = mayRefresh
+    }
 
     public func current(forceRefresh: Bool = false) async throws -> String {
         guard let s = store.load() else { throw VicheError.unauthorized }
         if !forceRefresh && !s.needsRefresh { return s.accessToken }
+        guard mayRefresh else { throw VicheError.unauthorized }
         if let r = refreshing { return try await r.value.accessToken }
         let task = Task { () throws -> AuthSession in
             let n = try await auth.refresh(s)

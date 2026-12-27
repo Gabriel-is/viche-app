@@ -67,7 +67,7 @@ struct PickCardIntent: WidgetConfigurationIntent {
 
 /// Mark read, from a widget. Clears the counts at once; the app sends it to
 /// the server the next time it runs (or straight away, when the widget can
-/// reach the shared Keychain login).
+/// reach a still-fresh shared Keychain login; it never refreshes it).
 struct MarkReadIntent: AppIntent {
     static var title: LocalizedStringResource = "Mark read"
     static var isDiscoverable = false
@@ -82,8 +82,9 @@ struct MarkReadIntent: AppIntent {
         guard let seq = snap.markRead(room: roomID) else { return .result() }
         local.write(WidgetSnapshot.file, snap)
         let keychain = KeychainStore()
-        if keychain.load() != nil {
-            let svc = HTTPService(tokens: TokenProvider(store: keychain, auth: AuthClient()))
+        if let login = keychain.load(), !login.needsRefresh {
+            // Never refreshes: the app owns the refresh token. A failure just leaves it for the app.
+            let svc = HTTPService(tokens: TokenProvider(store: keychain, auth: AuthClient(), mayRefresh: false))
             if (try? await svc.markRead(room: roomID, seq: seq)) != nil {
                 snap.pendingReads[roomID] = nil
                 local.write(WidgetSnapshot.file, snap)

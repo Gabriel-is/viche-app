@@ -80,11 +80,13 @@ public final class VicheStore {
         await refresh()
     }
 
+    static let apnsTokenKey = "viche.apnsToken"
+    /// A device token whose sign-out unregister hasn't reached the server yet.
+    static let staleTokenKey = "viche.apnsTokenToRemove"
+
     public func signOut() async {
         stopLive()
-        if let token = UserDefaults.standard.string(forKey: "viche.apnsToken") {
-            try? await service.unregisterDevice(token: token)
-        }
+        await unregisterPush()
         if let secure, let auth, let s = secure.load() { await auth.signOut(s) }
         await forget()
     }
@@ -93,6 +95,11 @@ public final class VicheStore {
     /// and disk), drafts, cache, widgets. The next person starts clean.
     func forget() async {
         stopLive()
+        // A dead login can't unregister (no token); remember to do it later.
+        if let t = UserDefaults.standard.string(forKey: Self.apnsTokenKey) {
+            UserDefaults.standard.set(t, forKey: Self.staleTokenKey)
+            UserDefaults.standard.removeObject(forKey: Self.apnsTokenKey)
+        }
         setupRetry?.cancel()
         secure?.clear()
         await queue.clear()
@@ -143,6 +150,7 @@ public final class VicheStore {
             offline = false
             if phase != .ready { phase = .ready }
             applyPendingWidgetReads()
+            await retryStaleUnregister()
             await flushOutbox()
             if let v = visibleRoom { await loadNew(room: v) }
             persist()
@@ -177,8 +185,14 @@ public final class VicheStore {
         } catch { handle(error) }
     }
 
+    /// The thread sheet opened: it is now the one on screen.
     public func openThread(room: String, root: String) async {
         visibleThread = root
+        await loadThread(room: room, root: root)
+    }
+
+    /// Refresh a thread's messages without changing which one is on screen.
+    public func loadThread(room: String, root: String) async {
         do { threads[root] = try await service.thread(room: room, root: root) } catch { handle(error) }
     }
 
@@ -239,7 +253,7 @@ public final class VicheStore {
         if let b = r.blocked { if b == .offline { offline = true } else { handle(b) } }
         let rooms = Set(r.sent.map(\.0.roomId))
         for id in rooms { await loadNew(room: id) }
-        for (p, _) in r.sent { if let t = p.threadRoot, threads[t] != nil { await openThread(room: p.roomId, root: t) } }
+        for (p, _) in r.sent { if let t = p.threadRoot, threads[t] != nil { await loadThread(room: p.roomId, root: t) } }
         if !r.sent.isEmpty { offline = false }
     }
 
@@ -279,7 +293,7 @@ public final class VicheStore {
     }
 
     func loadAfterChange(_ m: Message) async {
-        if let t = m.threadRoot ?? (threads[m.id] != nil ? m.id : nil) { await openThread(room: m.roomId, root: t) }
+        if let t = m.threadRoot ?? (threads[m.id] != nil ? m.id : nil) { await loadThread(room: m.roomId, root: t) }
         // Edits come back with a new seq, so "since" picks them up.
         await loadNew(room: m.roomId)
         persist()
@@ -355,7 +369,7 @@ public final class VicheStore {
         let rooms = Set(events.map(\.room))
         if let r = try? await service.rooms() { self.rooms = r }
         for id in rooms where messages[id] != nil || id == visibleRoom { await loadNew(room: id) }
-        for e in events { if let t = e.threadRoot, t == visibleThread { await openThread(room: e.room, root: t) } }
+        for e in events { if let t = e.threadRoot, t == visibleThread { await loadThread(room: e.room, root: t) } }
         persist()
     }
 
@@ -365,8 +379,28 @@ public final class VicheStore {
 
     public func registerPush(token: Data, platform: Platform, environment: PushEnvironment) async {
         let hex = token.map { String(format: "%02x", $0) }.joined()
-        UserDefaults.standard.set(hex, forKey: "viche.apnsToken")
-        try? await service.registerDevice(token: hex, platform: platform, environment: environment)
+        UserDefaults.standard.set(hex, forKey: Self.apnsTokenKey)
+        // Registering the same token under this login moves it off the last one (viche-push upserts on the token).
+        if (try? await service.registerDevice(token: hex, platform: platform, environment: environment)) != nil,
+           UserDefaults.standard.string(forKey: Self.staleTokenKey) == hex {
+            UserDefaults.standard.removeObject(forKey: Self.staleTokenKey)
+        }
+    }
+
+    /// Stop pushes to this device for the person signing out. If the server
+    /// can't be reached, the token is remembered and removed on the next
+    /// launch with a login (registerPush moves it anyway).
+    func unregisterPush() async {
+        guard let t = UserDefaults.standard.string(forKey: Self.apnsTokenKey) else { return }
+        UserDefaults.standard.removeObject(forKey: Self.apnsTokenKey)
+        if (try? await service.unregisterDevice(token: t)) == nil { UserDefaults.standard.set(t, forKey: Self.staleTokenKey) }
+    }
+
+    /// Retry a sign-out unregister that didn't get through.
+    func retryStaleUnregister() async {
+        guard let t = UserDefaults.standard.string(forKey: Self.staleTokenKey),
+              t != UserDefaults.standard.string(forKey: Self.apnsTokenKey) else { return }
+        if (try? await service.unregisterDevice(token: t)) != nil { UserDefaults.standard.removeObject(forKey: Self.staleTokenKey) }
     }
 
     /// The notification's "Reply" action: queued like any message, so it is never lost.

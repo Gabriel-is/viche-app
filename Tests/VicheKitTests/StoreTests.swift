@@ -318,6 +318,31 @@ final class StoreTests: XCTestCase {
         XCTAssertNil(LocalStore(directory: dir).read(SendQueue.file, as: [PendingMessage].self)?.first)
     }
 
+    func testSendingInAClosedThreadDoesNotReopenIt() async {
+        let (store, _) = makeStore()
+        await store.refresh()
+        await store.openThread(room: family, root: "m-fam-root")
+        store.visibleThread = nil // the sheet closed
+        await store.send("late reply", room: family, thread: "m-fam-root")
+        XCTAssertNil(store.visibleThread)
+        XCTAssertEqual(store.threads["m-fam-root"]?.last?.body, "late reply")
+    }
+
+    func testSignOutUnregistersPushOrRemembersToRetry() async throws {
+        UserDefaults.standard.removeObject(forKey: VicheStore.staleTokenKey)
+        let demo = DemoService()
+        let mem = MemoryStore(AuthSession(accessToken: "a", refreshToken: "r", expiresAt: .distantFuture, userID: "u", email: nil))
+        let store = VicheStore(service: demo, local: LocalStore(directory: tempDir()), secure: mem, auth: AuthClient(), signedIn: true)
+        await store.registerPush(token: Data([0xab, 0xcd]), platform: .ios, environment: .sandbox)
+        var devices = await demo.devices
+        XCTAssertEqual(devices, ["abcd"])
+        await store.signOut()
+        devices = await demo.devices
+        XCTAssertEqual(devices, [], "unregistered on sign-out")
+        XCTAssertNil(UserDefaults.standard.string(forKey: VicheStore.apnsTokenKey))
+        XCTAssertNil(UserDefaults.standard.string(forKey: VicheStore.staleTokenKey))
+    }
+
     func testMessagesQueuedDuringAFlushStillGo() async throws {
         let demo = DemoService()
         let q = SendQueue(store: LocalStore(directory: tempDir()))
