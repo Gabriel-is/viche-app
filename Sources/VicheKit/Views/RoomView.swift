@@ -302,25 +302,26 @@ struct Composer: View {
     var body: some View {
         VStack(spacing: 0) {
             if !suggestions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(suggestions) { s in
-                            Button { text = Mentions.complete(text, with: s.handle) } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: s.kind == .agent ? "sparkle" : "person").font(.system(size: 11))
-                                    Text("@" + s.handle).font(.system(size: 14, weight: .medium))
-                                    if s.kind == .agent, let m = s.modelClaimed { Text("\(m) (claimed)").font(VFont.label).foregroundStyle(p.tertiary) }
-                                }
-                                .padding(.horizontal, 10).frame(minHeight: 36)
-                                .foregroundStyle(s.kind == .agent ? p.agent : p.text)
-                                .background(RoundedRectangle(cornerRadius: 2).fill(p.surface))
+                // A short list above the box (people first, then anyone's agents).
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(suggestions) { s in
+                        Button { text = Mentions.complete(text, with: s.handle) } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: s.kind == .agent ? "sparkle" : "person").font(.system(size: 12)).frame(width: 16)
+                                Text("@" + s.handle).font(.system(size: 15, weight: .medium))
+                                if s.kind == .agent, let m = s.modelClaimed { Text("\(m) (claimed)").font(VFont.label).foregroundStyle(p.tertiary) }
+                                Spacer(minLength: 0)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("mention.\(s.handle)")
+                            .padding(.horizontal, 14).frame(minHeight: 40)
+                            .foregroundStyle(s.kind == .agent ? p.agent : p.text)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("mention.\(s.handle)")
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 6)
                 }
+                .padding(.vertical, 4)
+                .background(p.surface)
             }
             if let e = editing {
                 HStack {

@@ -20,13 +20,27 @@ jobs:
   mac:
     name: Mac tests
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: xcodegen
         run: brew install xcodegen
       - name: Mac logic + screenshot tests (no host app)
         run: KEEP_BUILD=1 scripts/test-mac.sh "$RUNNER_TEMP/shots"
+      # Ad-hoc signed without the restricted entitlements (push, keychain
+      # group), which need Gabe's team and profile.
+      - name: Mac UI tests (on the runner only; never on a dev Mac)
+        run: |
+          mkdir -p logs
+          xcodebuild test -project Viche.xcodeproj -scheme Viche-macOS-UI -destination 'platform=macOS' \
+            -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS= \
+            >logs/test-mac-ui.log 2>&1 || { tail -60 logs/test-mac-ui.log; exit 1; }
+          grep -E "Executed|\*\* TEST" logs/test-mac-ui.log | tail -3
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mac-ui-log
+          path: logs/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -54,29 +68,6 @@ jobs:
         if: failure()
         with:
           name: ios-log
-          path: logs/
-
-  mac-ui:
-    name: Mac UI tests
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: xcodegen
-        run: brew install xcodegen && scripts/gen.sh
-      # Ad-hoc signed without the restricted entitlements (push, keychain
-      # group), which need Gabe's team and profile.
-      - name: Mac UI tests (on the runner only; never on a dev Mac)
-        run: |
-          mkdir -p logs
-          xcodebuild test -project Viche.xcodeproj -scheme Viche-macOS-UI -destination 'platform=macOS' \
-            -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS= \
-            >logs/test-mac-ui.log 2>&1 || { tail -60 logs/test-mac-ui.log; exit 1; }
-          grep -E "Executed|\*\* TEST" logs/test-mac-ui.log | tail -3
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: mac-ui-log
           path: logs/
 
   secrets:
