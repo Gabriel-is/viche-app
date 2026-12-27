@@ -27,6 +27,17 @@ final class VicheUITests: XCTestCase {
         XCTAssertTrue(app.textFields["composer.field"].waitForExistence(timeout: 5) || app.textViews["composer.field"].waitForExistence(timeout: 1))
     }
 
+    /// Tap on iPhone; on the Mac click the element's centre (AppKit can report
+    /// a field inside a safe-area inset as not hittable).
+    func press(_ el: XCUIElement, in app: XCUIApplication) {
+        #if os(macOS)
+        app.activate()
+        el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        #else
+        el.tap()
+        #endif
+    }
+
     func composer(_ app: XCUIApplication) -> XCUIElement {
         app.textFields["composer.field"].exists ? app.textFields["composer.field"] : app.textViews["composer.field"]
     }
@@ -43,13 +54,13 @@ final class VicheUITests: XCTestCase {
         let app = launch()
         openFamily(app)
         let field = composer(app)
-        field.tap()
+        press(field, in: app)
         field.typeText("thanks @co")
         let suggestion = app.buttons["mention.gideon/codex"]
         XCTAssertTrue(suggestion.waitForExistence(timeout: 5), "anyone's agent can be tagged")
-        suggestion.tap()
+        press(suggestion, in: app)
         field.typeText("nice work")
-        app.buttons["composer.send"].tap()
+        press(app.buttons["composer.send"], in: app)
         XCTAssertTrue(app.staticTexts["thanks @gideon/codex nice work"].waitForExistence(timeout: 5))
         shot(app, "room-after-send")
     }
