@@ -193,3 +193,77 @@ public actor TokenProvider {
         return try await task.value.accessToken
     }
 }
+
+/// This app install's own secret, made once and kept in the Keychain. It
+/// is sent with the push device registration so that knowing a device's
+/// push token alone can't move that device to another account (the server
+/// stores only its SHA-256). It belongs to the install, not the person, so
+/// sign-out keeps it: someone else signing in on this phone can take the
+/// device over, a stranger with only the token can't.
+public enum InstallIdentity {
+    static let service = "ai.my2b.viche.install"
+
+    /// nil when the Keychain can't be read right now (e.g. before first
+    /// unlock): registration waits rather than send a secret that would
+    /// change the install's mind.
+    public static func current() -> String? {
+        switch read() {
+        case .found(let v) where valid(v): return v
+        case .found: SecItemDelete(query() as CFDictionary) // an unusable stored value: replace it
+        case .unavailable: return nil
+        case .missing: break
+        }
+        let v = make()
+        switch write(v) {
+        case errSecSuccess: return v
+        case errSecDuplicateItem:
+            if case .found(let existing) = read(), valid(existing) { return existing }
+            return nil
+        default:
+            // Builds without a usable Keychain (unsigned Mac builds): the secret
+            // only binds the device to this install, so UserDefaults is enough.
+            UserDefaults.standard.set(v, forKey: service)
+            return v
+        }
+    }
+
+    public static func valid(_ s: String) -> Bool {
+        s.count >= 32 && s.count <= 128 && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+
+    static func make() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            bytes = (0..<32).map { _ in UInt8.random(in: 0...255, using: &rng) }
+        }
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    static func query() -> [String: Any] {
+        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "install"]
+        #if os(macOS)
+        q[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return q
+    }
+
+    enum ReadResult { case found(String), missing, unavailable }
+
+    static func read() -> ReadResult {
+        var q = query(); q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecSuccess, let d = out as? Data, let v = String(data: d, encoding: .utf8) { return .found(v) }
+        if let v = UserDefaults.standard.string(forKey: service), valid(v) { return .found(v) }
+        return status == errSecItemNotFound || status == errSecMissingEntitlement ? .missing : .unavailable
+    }
+
+    static func write(_ v: String) -> OSStatus {
+        var q = query()
+        q[kSecValueData as String] = Data(v.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(q as CFDictionary, nil)
+    }
+}

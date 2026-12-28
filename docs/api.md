@@ -50,13 +50,15 @@ up" screen, which checks again every minute.
 ## Push (APNs)
 
 Web push is my2b.ai's; native push is cloud-mcp's `viche-push` function
-(cloud-mcp branch `feat/viche-push`, https://github.com/Gabriel-is/cloud-mcp/tree/feat/viche-push, migration 035; its PR replaces the closed #87 and must merge and deploy before background push works). It
+(https://github.com/Gabriel-is/cloud-mcp/pull/92, migration 036; it must merge, deploy and have 036 applied before background push works). It
 follows the web's rules exactly: each person's levels from
 `settings/viche-push.json`, nobody is pushed a message they've already read
 (`settings/viche.json`), the author never.
 
 - Device registration: `POST https://ouvjmcueerqpbofqfhlh.supabase.co/functions/v1/viche-push/devices`
-  `{token, platform: ios|macos, environment: sandbox|production, bundle_id}` with
+  `{token, platform: ios|macos, environment: sandbox|production, bundle_id, install_id}` with
   `Authorization: Bearer <access token>`; `DELETE …/devices/:token` on sign-out.
+- `install_id` is this app install's own random secret (Keychain, kept across sign-outs). A device already registered to another account moves only when it comes from the same install, so knowing a push token alone can't take a device over (409 `device_in_use` otherwise).
+- An agent's message pushes only the people it @mentions; people's messages follow each person's level.
 - Payload: `{aps: {alert: {title, subtitle, body}, sound, thread-id, category: "VICHE_MESSAGE"}, room_id, seq, message_id, mention, thread_root, room_kind}`.
 - Notification actions: Reply (needs the device unlocked; queued like any message) and Mark read (`PUT /rooms/reads`).

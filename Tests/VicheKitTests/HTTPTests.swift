@@ -46,7 +46,8 @@ final class HTTPServiceTests: XCTestCase {
         let store = MemoryStore(s)
         let auth = AuthClient(baseURL: URL(string: "https://example.test")!, apiKey: "pk", urlSession: session)
         return (HTTPService(base: URL(string: "https://example.test/api")!, pushBase: URL(string: "https://example.test/functions/v1/viche-push")!,
-                            tokens: TokenProvider(store: store, auth: auth), urlSession: session), store)
+                            tokens: TokenProvider(store: store, auth: auth), urlSession: session,
+                            installID: { "test-install-secret-0123456789-abcdef" }), store)
     }
 
     func testPostsAsThePersonWithTheSessionCookie() async throws {
@@ -159,6 +160,16 @@ final class HTTPServiceTests: XCTestCase {
         let json = try JSONSerialization.jsonObject(with: StubProtocol.bodies[0]) as! [String: Any]
         XCTAssertEqual(json["bundle_id"] as? String, "ai.my2b.viche")
         XCTAssertEqual(json["platform"] as? String, "ios")
+        XCTAssertEqual(json["install_id"] as? String, "test-install-secret-0123456789-abcdef", "binds the device to this install")
+    }
+
+    func testNoInstallSecretMeansNoRegistrationYet() async {
+        StubProtocol.reset([])
+        let store = MemoryStore(AuthSession(accessToken: "a", refreshToken: "r", expiresAt: .distantFuture, userID: "u", email: nil))
+        let svc = HTTPService(base: URL(string: "https://example.test/api")!, pushBase: URL(string: "https://example.test/functions/v1/viche-push")!,
+                              tokens: TokenProvider(store: store, auth: AuthClient()), urlSession: session, installID: { nil })
+        do { try await svc.registerDevice(token: "ab", platform: .ios, environment: .sandbox); XCTFail() } catch {}
+        XCTAssertTrue(StubProtocol.requests.isEmpty, "never sends a throwaway secret")
     }
 
     func testTheWidgetNeverSpendsTheRefreshToken() async {
@@ -182,6 +193,7 @@ final class HTTPServiceTests: XCTestCase {
             XCTAssertEqual(e, .server(status: 401, code: "push_unauthorized"))
         }
         XCTAssertNotNil(store.load(), "still signed in")
+        XCTAssertFalse(StubProtocol.requests.contains { $0.url?.path == "/auth/v1/token" }, "a push 401 doesn't spend the refresh token")
     }
 
     func testPathPartsAreEscaped() async throws {
